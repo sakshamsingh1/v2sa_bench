@@ -1,0 +1,12 @@
+__pycache__/
+.ipynb_checkpoints/
+.venv/
+data/
+outputs/
+configs/local.json
+.checkpoints/
+configs/models.json
+.env
+.env.*
+.DS_Store
+._*

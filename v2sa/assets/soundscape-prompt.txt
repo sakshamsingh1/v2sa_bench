@@ -1,0 +1,34 @@
+Analyze this recording as a closed-set acoustic scene.
+
+First determine only these acoustic attributes. Use "uncertain" whenever direct
+evidence is absent:
+
+- enclosure: indoor, outdoor, or uncertain
+- listener_motion: moving, stationary, or uncertain
+- road_vehicle_evidence: present, absent, or uncertain
+- rail_evidence: present, absent, or uncertain
+- crowd_activity: low, medium, high, or uncertain
+- nature_activity: low, medium, high, or uncertain
+- traffic_activity: low, medium, high, or uncertain
+- announcement_evidence: present, absent, or uncertain
+
+Important rules:
+- Do not infer a source or location from timbre alone.
+- Generic rumble, hum, reverberation, or metallic noise is not rail evidence.
+- Rail evidence requires a consistent combination of unmistakable track or
+  wheel behavior and motion or station context.
+- Do not infer motion unless the audio changes consistently over time.
+- Do not invent cues that are not clearly audible.
+- Treat all classes as equally likely before listening.
+
+After extracting the attributes, evaluate every candidate independently.
+A compatible but non-specific cue provides weak evidence. Contradictory
+attributes should strongly lower a candidate.
+
+Rank five distinct labels:
+[airport, bus, metro, metro_station, park, public_square, shopping_mall,
+ street_pedestrian, street_traffic, tram]
+
+Return only:
+{"class_pred":["rank1","rank2","rank3","rank4","rank5"],
+ "reason":"Explain rank 1 using only the extracted attributes and explicitly state why the closest alternative ranked lower."}

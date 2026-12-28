@@ -1,0 +1,81 @@
+"""Fresh semantic observations using isolated model environments."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+
+def run_model(task, items, config, output, seed):
+    if not items:
+        return []
+    settings = config.get(task, {})
+    request = output / f'{task}-request.json'
+    response = output / f'{task}-response.json'
+    request.write_text(json.dumps({'items': items, 'config': settings, 'seed': seed}) + '\n')
+    command = [settings.get('python', sys.executable), '-m', 'v2sa.models',
+               '--task', task, '--input', str(request), '--output', str(response)]
+    env = os.environ.copy()
+    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[1]) + os.pathsep + env.get('PYTHONPATH', '')
+    env['PYTHONNOUSERSITE'] = '1'
+    env['LD_LIBRARY_PATH'] = str(Path(command[0]).resolve().parent.parent / 'lib') + os.pathsep + env.get('LD_LIBRARY_PATH', '')
+    if task == 'soundscape':
+        env['VLLM_WORKER_MULTIPROC_METHOD'] = 'spawn'
+    response.unlink(missing_ok=True)
+    print(f'Inference: {task}, {len(items)} requests', flush=True)
+    with (output / f'{task}.log').open('w') as log:
+        process = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT)
+    if process.returncode:
+        raise RuntimeError(f'{task} failed; see {output / (task + ".log")}')
+    predictions = json.loads(response.read_text())
+    if len(predictions) != len(items):
+        raise RuntimeError(f'{task} returned an incomplete batch')
+    return predictions
+
+
+def infer(records, output, config, seed):
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    paths, separation, sources = {}, [], []
+    for record in records:
+        key = hashlib.sha256((record['metric'] + '\0' + record['vid']).encode()).hexdigest()[:16]
+        directory = output / key
+        directory.mkdir(exist_ok=True)
+        audio, rate = sf.read(record['audio'], always_2d=True)
+        if not len(audio) or not np.isfinite(audio).all():
+            raise ValueError(f'Empty/non-finite audio: {record["audio"]}')
+        record['audio_format'] = 'mono' if audio.shape[1] == 1 else f'{audio.shape[1]}ch'
+        mono_path = directory / 'mixture-mono.wav'
+        sf.write(mono_path, audio.mean(1), rate, subtype='FLOAT')
+        paths[id(record)] = str(mono_path)
+        record['provenance'] = {'model_config': config, 'seed': seed, 'observations': 'Fresh model inference'}
+        for field in ('scene_predictions', 'scene_reason', 'scene_seed', 'scene_attempts'):
+            record.pop(field, None)
+        for index, source in enumerate(record['sources']):
+            for field in ('pred_classes', 'source_audio'):
+                source.pop(field, None)
+            if record['metric'] == 'semantic_multi':
+                separation.append({'audio': str(mono_path), 'label': source['label'],
+                                   'output_audio': str(directory / f'source-{index}.wav')})
+                sources.append(source)
+    for source, prediction in zip(sources, run_model('separate', separation, config, output, seed)):
+        source.update(prediction)
+    items, sources = [], []
+    for record in records:
+        for source in record['sources']:
+            items.append({'audio': source.get('source_audio', paths[id(record)])})
+            sources.append(source)
+    for source, prediction in zip(sources, run_model('semantic', items, config, output, seed)):
+        source.update(prediction)
+    scenes = [record for record in records if record['metric'] == 'soundscape']
+    items = [{'vid': record['vid'], 'audio': paths[id(record)]} for record in scenes]
+    for record, prediction in zip(scenes, run_model('soundscape', items, config, output, seed)):
+        record.update(prediction)
+    # The final observations contain these responses; keep only stage logs/audio.
+    for pattern in ('*-request.json', '*-response.json'):
+        for path in output.glob(pattern):
+            path.unlink()
