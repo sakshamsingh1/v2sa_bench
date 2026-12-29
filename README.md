@@ -16,7 +16,7 @@
   <a href="https://huggingface.co/datasets/singhsaksham/v2sa_bench"><img src="https://img.shields.io/badge/Data-Hugging_Face-ffd21e" alt="Dataset"></a>
 </p>
 
-PoV semantic evaluation: single-source events, multi-source events, and soundscape.
+PoV semantic and temporal evaluation with source-level diagnostics and a Gradio demo.
 
 ## Installation
 
@@ -25,7 +25,9 @@ pip install -r requirements.txt
 cp configs/models.example.json configs/models.json
 ```
 
-Set the Python environments/checkpoints in `configs/models.json` using the official setups for [PE-AV](https://huggingface.co/facebook/pe-av-large), [SAM-Audio](https://github.com/facebookresearch/sam-audio), and [Qwen3-Omni](https://github.com/QwenLM/Qwen3-Omni). Match soundscape `tensor_parallel_size` to the allocated GPUs.
+Configure the environments/checkpoints using the official setups for [PE-AV](https://huggingface.co/facebook/pe-av-large), [SAM-Audio](https://github.com/facebookresearch/sam-audio), and [Qwen3-Omni](https://github.com/QwenLM/Qwen3-Omni). Match soundscape `tensor_parallel_size` to your GPUs.
+
+Temporal evaluation additionally needs [av-benchmark](https://github.com/hkchengrex/av-benchmark) and its Synchformer checkpoint. Set `temporal.source_root` to that checkout and install `av`, `pillow`, `moviepy==1.0.3`, and `imageio-ffmpeg==0.6.0` in the temporal environment.
 
 ## Data
 
@@ -33,29 +35,31 @@ Set the Python environments/checkpoints in `configs/models.json` using the offic
 hf download singhsaksham/v2sa_bench --repo-type dataset --local-dir data
 ```
 
-The release has 108 single-source, 90 multi-source, and 100 soundscape clips. `pov/semantics/` contains videos, GT audio, and task TSVs. `sem_class` is the event-evaluation label list; `class` preserves the original annotation; soundscape uses `scene`.
+Data is grouped as `pov/{semantics,temporal}/{media,metadata}`. Each dimension includes videos, native-channel GT WAVs, and task TSVs; temporal also includes source-mask ZIPs. See the [dataset card](https://huggingface.co/datasets/singhsaksham/v2sa_bench) for counts and fields.
 
 ## Evaluation
 
 ```bash
 python evaluate_2ch.py --data-root data/pov/semantics \
-  --model-config configs/models.json --output outputs/gt
+  --model-config configs/models.json --output outputs/semantics
+python evaluate_2ch.py --data-root data/pov/temporal \
+  --model-config configs/models.json --output outputs/temporal
 ```
 
-Defaults to GT audio. Use `--pred-dir PATH` for replacement WAVs named `<vid>.wav`, `--sample=VIDEO_ID` for one clip, and `--metrics semantic_single semantic_multi soundscape` to select tasks. Results are `summary.tsv`, `per_clip.tsv`, `per_source.tsv`, and `observations.jsonl`; incomplete runs do not receive aggregate scores.
+GT audio is the default. Use `--pred-dir PATH` for replacement WAVs named `<vid>.wav`, `--sample=VIDEO_ID` for one clip (repeat for several), and `--metrics` for selected tasks. A `data/pov` root evaluates both dimensions; `--dimension` limits it to one. Outputs include `summary.tsv`, `per_clip.tsv`, `per_source.tsv`, and `observations.jsonl`.
 
-Events check the top five labels, including accepted equivalents. Multi-source audio uses text-only SAM-Audio extraction with four candidates and FP32 reranking; source scores are averaged within each clip, then across clips. Soundscape checks the top three scenes and uses deterministic per-clip/retry seeds derived from `--seed` (default 42).
+Event semantics checks the top five labels with accepted equivalents; soundscape checks the top three scenes. Multi-source extraction uses four SAM-Audio candidates with FP32 text reranking. Temporal credit requires a semantic match and DeSync ≤ 0.7 s, measured on the first/last 4.8 s. Sustained/transient semantics uses the original audio; multi-source semantics uses each extract. Sources are averaged within each clip, then across clips. Mono/stereo audio is averaged to mono during evaluation.
 
-Known issue: a fresh full soundscape run scored 57% versus the paper's 78%; aggregate reproduction remains under investigation.
+`--seed` defaults to 42. Temporal extraction seeds Python, NumPy, and PyTorch per source; soundscape uses per-clip/retry seeds. Execution errors stop aggregation; semantic misses count as zero. Fresh results can differ from the paper; soundscape reproduction (57% versus 78%) remains under investigation.
 
 ## Demo
 
 ```bash
-python demo.py --data-root data/pov/semantics \
+python demo.py --data-root data/pov \
   --model-config configs/models.json --cache-dir outputs/demo
 ```
 
-Open `http://127.0.0.1:7860`. Three tabs have cached GT defaults, replacement uploads, muted/synchronized video, channel waveforms, predictions, and scores. Runtime outputs are cached separately from the released data.
+Open `http://127.0.0.1:7860`. Semantics and temporal have separate pages with subtask tabs. Defaults are cached on first use. Temporal shows muted original/masked videos, audio, top-five semantic predictions, and source scores. Replace the audio to evaluate another soundtrack for the annotated video; new temporal videos require masks through the evaluator. Seed and input changes use separate caches.
 
 ## Citation
 

@@ -3,26 +3,32 @@ import json
 from pathlib import Path
 
 from .io import read_records, write_jsonl, write_tsv
-from .metrics import METRICS, THRESHOLDS, score, summarize
+from .metrics import METRICS, THRESHOLDS, dimension, score, summarize
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Evaluate PoV event semantics and soundscape.')
+    parser = argparse.ArgumentParser(description='Evaluate PoV semantic and temporal alignment.')
     parser.add_argument('--data-root', type=Path, default=Path('data/pov/semantics'))
     parser.add_argument('--pred-dir', type=Path, help='WAV files named <vid>.wav; defaults to released GT audio.')
     parser.add_argument('--metrics', nargs='+', choices=['all', *METRICS], default=['all'])
-    parser.add_argument('--sample', nargs='+', help='Exact video IDs; omit to evaluate every selected clip.')
+    parser.add_argument('--dimension', choices=['semantics', 'temporal'], help='Defaults to the data-root dimension, or both for a PoV root.')
+    parser.add_argument('--sample', nargs='+', action='extend', help='Exact video IDs; repeat --sample=ID for IDs beginning with a dash.')
     parser.add_argument('--model-config', type=Path, required=True)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--output', type=Path, default=Path('outputs/evaluation'))
     args = parser.parse_args()
-    metrics = list(METRICS) if 'all' in args.metrics else list(dict.fromkeys(args.metrics))
+    group = args.dimension or (args.data_root.name if args.data_root.name in {'semantics', 'temporal'} else None)
+    metrics = [m for m in METRICS if group is None or dimension(m) == group] if 'all' in args.metrics else list(dict.fromkeys(args.metrics))
+    if group and any(dimension(m) != group for m in metrics):
+        parser.error('Selected metrics conflict with --dimension/data-root.')
     records = read_records(args.data_root, metrics, args.pred_dir, args.sample)
     taxonomy = json.loads((Path(__file__).parent / 'assets/taxonomy.json').read_text())
     config = json.loads(args.model_config.read_text())
     needed = {'soundscape'} if metrics == ['soundscape'] else {'semantic'}
-    if 'semantic_multi' in metrics:
+    if 'semantic_multi' in metrics or any(m.startswith('temporal_') for m in metrics):
         needed.add('separate')
+    if any(m.startswith('temporal_') for m in metrics):
+        needed.add('temporal')
     if 'soundscape' in metrics:
         needed.add('soundscape')
     config = {name: config[name] for name in needed if name in config}
@@ -32,6 +38,9 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     failures = [{'metric': row['metric'], 'vid': row['vid'], 'error': f'Missing {key}: {row[key]}'}
                 for row in records for key in ('audio', 'video') if not Path(row[key]).is_file()]
+    failures += [{'metric': row['metric'], 'vid': row['vid'], 'error': f'Missing source masks: {source["mask"]}'}
+                 for row in records for source in row['sources']
+                 if 'mask' in source and not Path(source['mask']).is_file()]
     results = []
     try:
         if not failures:
@@ -43,7 +52,7 @@ def main():
     write_jsonl(output / 'observations.jsonl', records)
     run = {'data_root': str(args.data_root.resolve()), 'pred_dir': str(args.pred_dir.resolve()) if args.pred_dir else 'GT',
            'metrics': metrics, 'seed': args.seed, 'thresholds': THRESHOLDS,
-           'selected_clips': len(records), 'complete': not failures}
+           'selected_clips': len(records), 'complete': not failures, 'model_config': config}
     (output / 'run.json').write_text(json.dumps(run, indent=2) + '\n')
     if failures:
         write_tsv(output / 'failures.tsv', failures)

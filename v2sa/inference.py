@@ -1,4 +1,4 @@
-"""Fresh semantic observations using isolated model environments."""
+"""Fresh semantic and temporal observations using isolated model environments."""
 import hashlib
 import json
 import os
@@ -34,6 +34,8 @@ def run_model(task, items, config, output, seed):
     predictions = json.loads(response.read_text())
     if len(predictions) != len(items):
         raise RuntimeError(f'{task} returned an incomplete batch')
+    if errors := [p['error'] for p in predictions if 'error' in p]:
+        raise RuntimeError(f'{task}: {len(errors)} request errors; first: {errors[0]}. See {response}')
     return predictions
 
 
@@ -46,7 +48,7 @@ def infer(records, output, config, seed):
         directory = output / key
         directory.mkdir(exist_ok=True)
         audio, rate = sf.read(record['audio'], always_2d=True)
-        if not len(audio) or not np.isfinite(audio).all():
+        if audio.shape[1] not in (1, 2) or not len(audio) or not np.isfinite(audio).all():
             raise ValueError(f'Empty/non-finite audio: {record["audio"]}')
         record['audio_format'] = 'mono' if audio.shape[1] == 1 else f'{audio.shape[1]}ch'
         mono_path = directory / 'mixture-mono.wav'
@@ -56,18 +58,24 @@ def infer(records, output, config, seed):
         for field in ('scene_predictions', 'scene_reason', 'scene_seed', 'scene_attempts'):
             record.pop(field, None)
         for index, source in enumerate(record['sources']):
-            for field in ('pred_classes', 'source_audio'):
+            for field in ('pred_classes', 'source_audio', 'desync_s', 'desync_windows', 'masked_video'):
                 source.pop(field, None)
-            if record['metric'] == 'semantic_multi':
-                separation.append({'audio': str(mono_path), 'label': source['label'],
-                                   'output_audio': str(directory / f'source-{index}.wav')})
+            if record['metric'] == 'semantic_multi' or record['metric'].startswith('temporal_'):
+                item = {'audio': str(mono_path), 'label': source['label'],
+                        'output_audio': str(directory / f'source-{index}.wav')}
+                if record['metric'].startswith('temporal_'):
+                    # Keep the research GT namespace for every input. Selection,
+                    # request order, and audio file location must not change RNG.
+                    item['seed_key'] = ['gt', record['vid'], source['id']]
+                separation.append(item)
                 sources.append(source)
     for source, prediction in zip(sources, run_model('separate', separation, config, output, seed)):
         source.update(prediction)
     items, sources = [], []
     for record in records:
         for source in record['sources']:
-            items.append({'audio': source.get('source_audio', paths[id(record)])})
+            single = record['metric'] in {'semantic_single', 'temporal_sustained', 'temporal_transient'}
+            items.append({'audio': paths[id(record)] if single else source['source_audio']})
             sources.append(source)
     for source, prediction in zip(sources, run_model('semantic', items, config, output, seed)):
         source.update(prediction)
@@ -75,6 +83,19 @@ def infer(records, output, config, seed):
     items = [{'vid': record['vid'], 'audio': paths[id(record)]} for record in scenes]
     for record, prediction in zip(scenes, run_model('soundscape', items, config, output, seed)):
         record.update(prediction)
+    items, sources = [], []
+    for record in records:
+        if not record['metric'].startswith('temporal_'):
+            continue
+        for index, source in enumerate(record['sources']):
+            directory = Path(source['source_audio']).parent
+            items.append({'video': record['video'], 'audio': source['source_audio'], 'masks': source['mask'],
+                          'mask_prefix': source.get('mask_prefix', ''),
+                          'crop': record['metric'] == 'temporal_multi',
+                          'output_video': str(directory / f'masked-{index}.mp4')})
+            sources.append(source)
+    for source, prediction in zip(sources, run_model('temporal', items, config, output, seed)):
+        source.update(prediction)
     # The final observations contain these responses; keep only stage logs/audio.
     for pattern in ('*-request.json', '*-response.json'):
         for path in output.glob(pattern):

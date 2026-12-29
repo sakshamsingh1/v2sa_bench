@@ -1,4 +1,4 @@
-"""Semantic model workers, each in its configured Python environment."""
+"""Evaluation model workers, each in its configured Python environment."""
 import argparse
 import hashlib
 import json
@@ -9,6 +9,24 @@ def soundscape_seed(seed, vid, attempt=0):
     """Stable per-clip sampling, independent of request order and output paths."""
     key = json.dumps([seed, vid, attempt], ensure_ascii=False).encode()
     return int.from_bytes(hashlib.sha256(key).digest()[:4], "little")
+
+
+def separation_seed(seed, key, prompt):
+    payload = '|'.join(map(str, [*key, prompt]))
+    if seed != 42:
+        payload = f'{seed}|' + payload
+    return int.from_bytes(hashlib.sha256(payload.encode()).digest()[:4], 'little')
+
+
+def seed_everything(seed):
+    import random
+    import numpy as np
+    import torch
+    random.seed(seed)
+    np.random.seed(seed % 2**32)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 
 def load_task(task, config, taxonomy, seed=1234):
@@ -80,6 +98,9 @@ def load_task(task, config, taxonomy, seed=1234):
             audio, sr = load_audio(item['audio'], processor.audio_sampling_rate)
             channels = [audio.mean(0, keepdim=True)]
             prompt = taxonomy['source_prompts'][item['label']]
+            if 'seed_key' in item:
+                source_seed = separation_seed(seed, item['seed_key'], prompt)
+                seed_everything(source_seed)
             inputs = processor(audios=channels, descriptions=[prompt] * len(channels)).to(device)
             fp16 = config.get('precision', 'fp16') == 'fp16' and str(device).startswith('cuda')
             autocast = torch.autocast('cuda', dtype=torch.float16) if fp16 else nullcontext()
@@ -92,9 +113,15 @@ def load_task(task, config, taxonomy, seed=1234):
             return {'source_audio': item['output_audio']}
         return separate
 
+    if task == 'temporal':
+        from .sync import Synchronizer
+        from .video import masked_video
+        synchronizer = Synchronizer(config, device)
 
-
-
+        def temporal(item):
+            masked_video(item['video'], item['masks'], item['output_video'], crop=item['crop'], prefix=item.get('mask_prefix', ''))
+            return {'masked_video': item['output_video'], **synchronizer(item['output_video'], item['audio'])}
+        return temporal
     if task == 'soundscape':
         from transformers import Qwen3OmniMoeProcessor
         from qwen_omni_utils import process_mm_info
@@ -139,21 +166,26 @@ def load_task(task, config, taxonomy, seed=1234):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--task', choices=['semantic', 'separate', 'soundscape'], required=True)
+    parser.add_argument('--task', choices=['semantic', 'separate', 'soundscape', 'temporal'], required=True)
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     request = json.loads(args.input.read_text())
-    import torch
-    torch.manual_seed(request['seed'])
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(request['seed'])
+    seed_everything(request['seed'])
     taxonomy = json.loads((Path(__file__).parent / 'assets/taxonomy.json').read_text())
     predict = load_task(args.task, request['config'], taxonomy, seed=request['seed'])
     results = []
     for index, item in enumerate(request['items'], 1):
         print(f'{args.task}: {index}/{len(request["items"])}', flush=True)
-        results.append(predict(item))
+        try:
+            results.append(predict(item))
+        except Exception as error:
+            print(f'ERROR: {type(error).__name__}: {error}', flush=True)
+            results.append({'error': f'{type(error).__name__}: {error}'})
+        # Retain completed results if the worker is interrupted.
+        temporary = args.output.with_suffix('.tmp')
+        temporary.write_text(json.dumps(results, allow_nan=False) + '\n')
+        temporary.replace(args.output)
     args.output.write_text(json.dumps(results, allow_nan=False) + '\n')
 
 

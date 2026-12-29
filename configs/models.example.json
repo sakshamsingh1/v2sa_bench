@@ -1,5 +1,6 @@
 {
   "semantic": {"python": "/path/to/pe-av/bin/python", "checkpoint": "facebook/pe-av-large"},
   "separate": {"python": "/path/to/sam-audio/bin/python", "checkpoint": "facebook/sam-audio-large-tv", "precision": "fp16"},
-  "soundscape": {"python": "/path/to/qwen/bin/python", "checkpoint": "Qwen/Qwen3-Omni-30B-A3B-Thinking", "tensor_parallel_size": 1}
+  "soundscape": {"python": "/path/to/qwen/bin/python", "checkpoint": "Qwen/Qwen3-Omni-30B-A3B-Thinking", "tensor_parallel_size": 1},
+  "temporal": {"python": "/path/to/desync/bin/python", "source_root": "/path/to/av-benchmark", "checkpoint": "/path/to/synchformer_state_dict.pth"}
 }
