@@ -96,13 +96,15 @@ def load_task(task, config, taxonomy, seed=1234):
         def separate(item):
             from contextlib import nullcontext
             audio, sr = load_audio(item['audio'], processor.audio_sampling_rate)
-            channels = [audio.mean(0, keepdim=True)]
+            channels = [channel.unsqueeze(0) for channel in audio] if item.get('independent_channels') else [audio.mean(0, keepdim=True)]
             prompt = taxonomy['source_prompts'][item['label']]
-            if 'seed_key' in item:
+            if 'seed_offset' in item:
+                seed_everything((seed + item['seed_offset']) % 2**32)
+            elif 'seed_key' in item:
                 source_seed = separation_seed(seed, item['seed_key'], prompt)
                 seed_everything(source_seed)
             inputs = processor(audios=channels, descriptions=[prompt] * len(channels)).to(device)
-            fp16 = config.get('precision', 'fp16') == 'fp16' and str(device).startswith('cuda')
+            fp16 = item.get('precision', config.get('precision', 'fp16')) == 'fp16' and str(device).startswith('cuda')
             autocast = torch.autocast('cuda', dtype=torch.float16) if fp16 else nullcontext()
             with torch.inference_mode(), autocast:
                 result = model.separate(inputs, predict_spans=False, reranking_candidates=4)
@@ -110,7 +112,10 @@ def load_task(task, config, taxonomy, seed=1234):
             if not torch.isfinite(separated).all():
                 raise FloatingPointError('Non-finite extracted audio')
             torchaudio.save(item['output_audio'], separated, processor.audio_sampling_rate)
-            return {'source_audio': item['output_audio']}
+            prediction = {'source_audio': item['output_audio']}
+            if item.get('independent_channels'):
+                prediction.update(source_seed=(seed + item['seed_offset']) % 2**32, separation_precision='fp16' if fp16 else 'fp32')
+            return prediction
         return separate
 
     if task == 'temporal':

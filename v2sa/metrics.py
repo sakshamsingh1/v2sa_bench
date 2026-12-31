@@ -1,14 +1,15 @@
-"""Semantic, soundscape, and source-wise temporal scoring."""
+"""Semantic, temporal, and spatial scoring."""
 import statistics
 import math
 
 METRICS = {'semantic_single': 'single_source', 'semantic_multi': 'multi_source', 'soundscape': 'soundscape'}
 METRICS.update(temporal_sustained='sustained', temporal_transient='transient', temporal_multi='multi_source')
-THRESHOLDS = {'semantic_top_k': 5, 'soundscape_top_k': 3, 'temporal_seconds': .7}
+METRICS.update(spatial_static='single_static', spatial_moving='single_moving', spatial_multi='multi_source')
+THRESHOLDS = {'semantic_top_k': 5, 'soundscape_top_k': 3, 'temporal_seconds': .7, 'spatial_left_end': .45, 'spatial_center_end': .55}
 
 
 def dimension(metric):
-    return 'temporal' if metric.startswith('temporal_') else 'semantics'
+    return metric.split('_', 1)[0] if metric.startswith(('temporal_', 'spatial_')) else 'semantics'
 
 
 def score(record, equivalents):
@@ -23,7 +24,7 @@ def score(record, equivalents):
         result['score'] = float(record['scene'] in predictions[:3])
         return result
     sources = record['sources']
-    multi = metric in {'semantic_multi', 'temporal_multi'}
+    multi = metric in {'semantic_multi', 'temporal_multi', 'spatial_multi'}
     if (not multi and len(sources) != 1) or (multi and len(sources) < 2):
         raise ValueError('Expected one source for single-source, at least two for multi-source')
     for source in sources:
@@ -43,7 +44,30 @@ def score(record, equivalents):
             elif hit:
                 raise ValueError('Missing DeSync for a semantically present source')
             item['score'] = float(hit and item.get('synchronized', 0))
+        if metric.startswith('spatial_'):
+            if metric == 'spatial_multi':
+                for field in ('visual_x', 'audio_x'):
+                    value = source[field]
+                    if not isinstance(value, (int, float)) or not math.isfinite(value):
+                        raise ValueError(f'Invalid {field} for {record["vid"]}')
+                    item[field] = value
+            else:
+                windows = source['spatial_windows']
+                if not windows or any(w['visual_lcr'] not in {'L', 'C', 'R'} or w['audio_lcr'] not in {'L', 'C', 'R'} for w in windows):
+                    raise ValueError('Spatial scoring requires valid evaluated windows.')
+                item['spatial'] = statistics.fmean(w['visual_lcr'] == w['audio_lcr'] for w in windows)
+                item['score'] = hit * item['spatial']
         result['sources'].append(item)
+    if metric == 'spatial_multi':
+        import itertools
+        result['pairs'] = []
+        for a, b in itertools.combinations(result['sources'], 2):
+            spatial = int((b['visual_x'] - a['visual_x']) * (b['audio_x'] - a['audio_x']) > 0)
+            semantic = a['semantic'] * b['semantic']
+            result['pairs'].append({'source_a': a['source_id'], 'source_b': b['source_id'],
+                                    'semantic': semantic, 'spatial': spatial, 'score': float(semantic * spatial)})
+        result['score'] = statistics.fmean(p['score'] for p in result['pairs'])
+        return result
     result['score'] = statistics.fmean(source.get('score', source['semantic']) for source in result['sources'])
     return result
 
@@ -53,8 +77,17 @@ def summarize(results):
     for metric in METRICS:
         clips = [row for row in results if row['metric'] == metric]
         if clips:
-            value = statistics.fmean(row['score'] for row in clips)
+            pairs = [p for c in clips for p in c.get('pairs', [])]
+            value = statistics.fmean(p['score'] for p in pairs) if pairs else statistics.fmean(row['score'] for row in clips)
             row = {'metric': metric, 'clips': len(clips), 'score': value, 'percent': value * 100}
+            if metric.startswith('spatial_'):
+                items = pairs if pairs else [s for c in clips for s in c['sources']]
+                valid = [s for s in items if s['semantic']]
+                row['semantic_percent'] = 100 * statistics.fmean(s['semantic'] for s in items)
+                row['spatial_percent'] = 100 * statistics.fmean(s['spatial'] for s in items)
+                row['conditional_spatial_percent'] = 100 * statistics.fmean(s['spatial'] for s in valid) if valid else None
+                if pairs:
+                    row['pairs'] = len(pairs)
             if metric.startswith('temporal_'):
                 row['semantic_percent'] = 100 * statistics.fmean(statistics.fmean(s['semantic'] for s in c['sources']) for c in clips)
                 # Each semantically detected video contributes equally to this diagnostic.

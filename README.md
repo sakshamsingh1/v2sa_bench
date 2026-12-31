@@ -16,7 +16,7 @@
   <a href="https://huggingface.co/datasets/singhsaksham/v2sa_bench"><img src="https://img.shields.io/badge/Data-Hugging_Face-ffd21e" alt="Dataset"></a>
 </p>
 
-PoV semantic and temporal evaluation with source-level diagnostics and a Gradio demo.
+PoV semantic, temporal, and stereo spatial evaluation with source-level diagnostics and a Gradio demo.
 
 ## Installation
 
@@ -35,7 +35,7 @@ Temporal evaluation additionally needs [av-benchmark](https://github.com/hkcheng
 hf download singhsaksham/v2sa_bench --repo-type dataset --local-dir data
 ```
 
-Data is grouped as `pov/{semantics,temporal}/{media,metadata}`. Each dimension includes videos, native-channel GT WAVs, and task TSVs; temporal also includes source-mask ZIPs. See the [dataset card](https://huggingface.co/datasets/singhsaksham/v2sa_bench) for counts and fields.
+Data is grouped as `pov/{semantics,temporal,spatial}/{media,metadata}`. Each dimension includes videos, native-channel GT WAVs, and task TSVs; temporal and spatial include source-mask ZIPs. See the [dataset card](https://huggingface.co/datasets/singhsaksham/v2sa_bench) for counts and fields.
 
 ## Evaluation
 
@@ -46,9 +46,9 @@ python evaluate_2ch.py --data-root data/pov/temporal \
   --model-config configs/models.json --output outputs/temporal
 ```
 
-GT audio is the default. Use `--pred-dir PATH` for replacement WAVs named `<vid>.wav`, `--sample=VIDEO_ID` for one clip (repeat for several), and `--metrics` for selected tasks. A `data/pov` root evaluates both dimensions; `--dimension` limits it to one. Outputs include `summary.tsv`, `per_clip.tsv`, `per_source.tsv`, and `observations.jsonl`.
+GT audio is the default. Use `--pred-dir PATH` for replacement WAVs named `<vid>.wav`, `--sample=VIDEO_ID` for one clip (repeat for several), and `--metrics` for selected tasks. Use `data/pov/spatial` for spatial evaluation. A `data/pov` root evaluates all available dimensions; `--dimension` limits it to one. Outputs include `summary.tsv`, `per_clip.tsv`, `per_source.tsv`, and `observations.jsonl`.
 
-Event semantics checks the top five labels with accepted equivalents; soundscape checks the top three scenes. Multi-source extraction uses four SAM-Audio candidates with FP32 text reranking. Temporal credit requires a semantic match and DeSync ≤ 0.7 s, measured on the first/last 4.8 s. Sustained/transient semantics uses the original audio; multi-source semantics uses each extract. Sources are averaged within each clip, then across clips. Mono/stereo audio is averaged to mono during evaluation.
+Event semantics checks the top five labels with accepted equivalents; soundscape checks the top three scenes. Multi-source extraction uses four SAM-Audio candidates with FP32 text reranking. Temporal credit requires a semantic match and DeSync ≤ 0.7 s, measured on the first/last 4.8 s. Sustained/transient semantics uses the original audio; multi-source semantics uses each extract. Semantic and temporal scores average sources within each clip, then across clips. Semantics/temporal audio is averaged to mono during evaluation. Spatial requires stereo: static/moving compare L/C/R; multi-source uses independent FP32 L/R extraction and scores relative ordering over all source pairs. Spatial reports include `per_pair.tsv` when applicable. Spatial multi-source TSVs preserve historical per-source `separation_seed` values; `--seed` shifts these relative to the default 42.
 
 `--seed` defaults to 42. Temporal extraction seeds Python, NumPy, and PyTorch per source; soundscape uses per-clip/retry seeds. Execution errors stop aggregation; semantic misses count as zero. Fresh results can differ from the paper; soundscape reproduction (57% versus 78%) remains under investigation.
 
@@ -59,7 +59,7 @@ python demo.py --data-root data/pov \
   --model-config configs/models.json --cache-dir outputs/demo
 ```
 
-Open `http://127.0.0.1:7860`. Semantics and temporal have separate pages with subtask tabs. Defaults are cached on first use. Temporal shows muted original/masked videos, audio, top-five semantic predictions, and source scores. Replace the audio to evaluate another soundtrack for the annotated video; new temporal videos require masks through the evaluator. Seed and input changes use separate caches.
+Open `http://127.0.0.1:7860`. Dimensions have separate pages with subtask tabs. Defaults are cached on first use. Temporal shows muted original/masked videos, audio, top-five semantic predictions, and source scores. Replace the audio to evaluate another soundtrack for the annotated video; new temporal videos require masks through the evaluator. Spatial orders tabs as Moving, Static, Multi-source and keeps muted video, GT position lines, audio energy ridges, stereo waveforms, and shared playback controls in one card. Use source buttons to hear the mix or a separated source; detailed timelines and semantic predictions are collapsed. Ridge height follows relative RMS; scoring retains one-second moving windows and whole-clip static/multi-source estimates. Seed and input changes use separate caches. Add `--dimension spatial` to show only the spatial demo.
 
 ## Citation
 

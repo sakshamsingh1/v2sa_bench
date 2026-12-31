@@ -7,25 +7,27 @@ from .metrics import METRICS, THRESHOLDS, dimension, score, summarize
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Evaluate PoV semantic and temporal alignment.')
+    parser = argparse.ArgumentParser(description='Evaluate PoV semantic, temporal, and spatial alignment.')
     parser.add_argument('--data-root', type=Path, default=Path('data/pov/semantics'))
     parser.add_argument('--pred-dir', type=Path, help='WAV files named <vid>.wav; defaults to released GT audio.')
     parser.add_argument('--metrics', nargs='+', choices=['all', *METRICS], default=['all'])
-    parser.add_argument('--dimension', choices=['semantics', 'temporal'], help='Defaults to the data-root dimension, or both for a PoV root.')
+    parser.add_argument('--dimension', choices=['semantics', 'temporal', 'spatial'], help='Defaults to the data-root dimension, or all available dimensions for a PoV root.')
     parser.add_argument('--sample', nargs='+', action='extend', help='Exact video IDs; repeat --sample=ID for IDs beginning with a dash.')
     parser.add_argument('--model-config', type=Path, required=True)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--output', type=Path, default=Path('outputs/evaluation'))
     args = parser.parse_args()
-    group = args.dimension or (args.data_root.name if args.data_root.name in {'semantics', 'temporal'} else None)
+    group = args.dimension or (args.data_root.name if args.data_root.name in {'semantics', 'temporal', 'spatial'} else None)
     metrics = [m for m in METRICS if group is None or dimension(m) == group] if 'all' in args.metrics else list(dict.fromkeys(args.metrics))
+    if group is None and 'all' in args.metrics and not (args.data_root / 'metadata').is_dir():
+        metrics = [m for m in metrics if (args.data_root / dimension(m) / 'metadata' / f'{METRICS[m]}.tsv').is_file()]
     if group and any(dimension(m) != group for m in metrics):
         parser.error('Selected metrics conflict with --dimension/data-root.')
     records = read_records(args.data_root, metrics, args.pred_dir, args.sample)
     taxonomy = json.loads((Path(__file__).parent / 'assets/taxonomy.json').read_text())
     config = json.loads(args.model_config.read_text())
     needed = {'soundscape'} if metrics == ['soundscape'] else {'semantic'}
-    if 'semantic_multi' in metrics or any(m.startswith('temporal_') for m in metrics):
+    if any(m in metrics for m in ('semantic_multi', 'spatial_multi')) or any(m.startswith('temporal_') for m in metrics):
         needed.add('separate')
     if any(m.startswith('temporal_') for m in metrics):
         needed.add('temporal')
@@ -60,6 +62,8 @@ def main():
     write_tsv(output / 'per_clip.tsv', [{key: row[key] for key in ('metric', 'vid', 'score')} for row in results])
     write_tsv(output / 'per_source.tsv', [{'metric': row['metric'], 'vid': row['vid'], **source}
                                         for row in results for source in row['sources']])
+    write_tsv(output / 'per_pair.tsv', [{'metric': row['metric'], 'vid': row['vid'], **pair}
+                                      for row in results for pair in row.get('pairs', [])])
     summary = summarize(results)
     write_tsv(output / 'summary.tsv', summary)
     for row in summary:

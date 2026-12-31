@@ -9,7 +9,7 @@ from .metrics import METRICS, dimension
 def metric_root(root, metric):
     root = Path(root).resolve()
     group = dimension(metric)
-    if root.name in {'semantics', 'temporal'}:
+    if root.name in {'semantics', 'temporal', 'spatial'}:
         if root.name != group:
             raise ValueError(f'{metric} needs a {group} data root')
         return root
@@ -28,14 +28,18 @@ def read_records(data_root, metrics, pred_dir=None, sample=None):
     for metric in metrics:
         # Retain support for a single dimension's metadata directory.
         base = Path(data_root).resolve()
-        root = base if (base / 'metadata').is_dir() and base.name not in {'semantics', 'temporal'} else metric_root(base, metric)
+        root = base if (base / 'metadata').is_dir() and base.name not in {'semantics', 'temporal', 'spatial'} else metric_root(base, metric)
         audio_root = Path(pred_dir).resolve() if pred_dir else root / 'media/audios/gt'
         with (root / 'metadata' / f'{METRICS[metric]}.tsv').open(newline='') as handle:
             rows = list(csv.DictReader(handle, delimiter='\t', quoting=csv.QUOTE_NONE))
         ids = [row['vid'] for row in rows]
         if len(ids) != len(set(ids)):
             raise ValueError(f'Duplicate video IDs in {metric} metadata')
+        offset = 0
         for row in rows:
+            source_offset = offset
+            if metric == 'spatial_multi':
+                offset += len(json.loads(row['sem_class']))
             vid = component(row['vid'])
             if selected and vid not in selected:
                 continue
@@ -49,20 +53,32 @@ def read_records(data_root, metrics, pred_dir=None, sample=None):
                 if (not isinstance(labels, list) or not labels or
                         not all(isinstance(label, str) and label for label in labels) or len(labels) != len(set(labels))):
                     raise ValueError(f'Invalid sem_class for {vid}')
-                multi = metric in {'semantic_multi', 'temporal_multi'}
+                multi = metric in {'semantic_multi', 'temporal_multi', 'spatial_multi'}
                 if (not multi and len(labels) != 1) or (multi and len(labels) < 2):
                     raise ValueError(f'Wrong source count for {metric}/{vid}')
                 record['sources'] = [{'id': str(i), 'label': label} for i, label in enumerate(labels)]
-                if metric.startswith('temporal_'):
+                if metric.startswith(('temporal_', 'spatial_')):
                     names = json.loads(row['mask_class']) if multi else [None]
                     if len(names) != len(labels) or len(names) != len(set(names)):
                         raise ValueError(f'Invalid mask_class mapping for {vid}')
-                    for source, name in zip(record['sources'], names):
+                    seeds = json.loads(row['separation_seed']) if metric == 'spatial_multi' and row.get('separation_seed') else None
+                    if seeds is not None and (not isinstance(seeds, list) or len(seeds) != len(labels) or
+                                              any(type(x) is not int or not 0 <= x < 2**32 for x in seeds)):
+                        raise ValueError(f'Invalid separation_seed for {vid}')
+                    for source_index, (source, name) in enumerate(zip(record['sources'], names)):
                         masks = root / 'metadata/masks' / f'{vid}.zip'
                         if multi:
                             source['id'] = component(name)
                         source['mask_prefix'] = name if multi else ''
                         source['mask'] = str(masks)
+                        if metric == 'spatial_multi':
+                            source['seed_offset'] = seeds[source_index] - 42 if seeds is not None else source_offset + source_index
+            if metric in {'spatial_static', 'spatial_moving'}:
+                record['fov_deg'] = float(row['fov_deg'])
+                if metric == 'spatial_static':
+                    record['visual_lcr'] = row['visual_lcr']
+                    if record['visual_lcr'] not in {'L', 'C', 'R'}:
+                        raise ValueError(f'Invalid visual_lcr for {vid}')
             records.append(record)
     if missing := selected - {row['vid'] for row in records}:
         raise ValueError(f'Sample IDs absent from selected tasks: {sorted(missing)}')

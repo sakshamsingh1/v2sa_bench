@@ -12,9 +12,11 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent
 TASKS = {'single_source': 'Single-source', 'multi_source': 'Multi-source', 'soundscape': 'Soundscape'}
-PAGES = {'semantics': TASKS, 'temporal': {'multi_source': 'Multi-source', 'sustained': 'Sustained', 'transient': 'Transient'}}
+PAGES = {'semantics': TASKS, 'temporal': {'multi_source': 'Multi-source', 'sustained': 'Sustained', 'transient': 'Transient'},
+         'spatial': {'single_moving': 'Moving', 'single_static': 'Static', 'multi_source': 'Multi-source'}}
 METRIC_NAMES = {'semantics': {'single_source': 'semantic_single', 'multi_source': 'semantic_multi', 'soundscape': 'soundscape'},
-                'temporal': {'sustained': 'temporal_sustained', 'transient': 'temporal_transient', 'multi_source': 'temporal_multi'}}
+                'temporal': {'sustained': 'temporal_sustained', 'transient': 'temporal_transient', 'multi_source': 'temporal_multi'},
+                'spatial': {'single_static': 'spatial_static', 'single_moving': 'spatial_moving', 'multi_source': 'spatial_multi'}}
 SCENES = ['airport', 'bus', 'metro', 'metro_station', 'park', 'public_square',
           'shopping_mall', 'street_pedestrian', 'street_traffic', 'tram']
 DEFAULTS = {'single_source': '4Vq6WDtxTt4_63.029_68.628', 'multi_source': '1KdG964N84w_60_65'}
@@ -22,7 +24,164 @@ DEFAULTS = {'single_source': '4Vq6WDtxTt4_63.029_68.628', 'multi_source': '1KdG9
 TEMPORAL_DEFAULTS = {'transient': 'PsqjkpjJ0K0_00021000_00038602',
                      'multi_source': '1xWqVxZNf1Q_115.27'}
 
+SPATIAL_DEFAULTS = {'multi_source': '000431', 'single_static': 'yhFN_xVmNsI_525__pov0',
+                    'single_moving': 'JUN314mwb90_117__move1'}
+
 # Each channel is drawn separately, but one native audio element plays the full file.
+SPATIAL_JS = """
+const root = element.querySelector('[data-spatial-view]');
+if (root) {
+  const trace=JSON.parse(root.dataset.trace), video=root.querySelector('video');
+  const panels=[...root.querySelectorAll('[data-audio-track]')];
+  const buttons=[...root.querySelectorAll('[data-listen]')];
+  const seek=root.querySelector('[data-spatial-seek]'), chart=root.querySelector('[data-position-timeline]');
+  const overlay=root.querySelector('[data-spatial-overlay]');
+  const colors=['#277da8','#df8c36','#5c9e60','#9565ac'];
+  const controller=new AbortController();
+  const listen=(node,event,fn)=>node.addEventListener(event,fn,{signal:controller.signal});
+  const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const active=(items,t)=>items.find(w=>w.start<=t&&t<w.end)||(t>=trace.duration?items.at(-1):null);
+  const region=x=>x==null?'unavailable':x<trace.left_end?'left':x<trace.center_end?'center':'right';
+  function sampleAt(frames,t){
+    let i=-1;for(let j=0;j<frames.length&&frames[j][0]<=t;j++)i=j;
+    if(i<0||frames[i][1]==null||t-frames[i][0]>.4)return null;
+    const a=frames[i],b=frames[i+1];
+    if(!b||b[1]==null||b[0]-a[0]>.4)return a;
+    const f=(t-a[0])/(b[0]-a[0]);return [t,...a.slice(1).map((x,k)=>x+(b[k+1]-x)*f)];
+  }
+  let selected=0, audio=panels[0].querySelector('audio'), lastDraw=-1;
+  const playButton=root.querySelector('[data-spatial-play]');
+  function draw(t,force=false){
+    if(!force&&Math.abs(t-lastDraw)<.025)return;
+    lastDraw=t;
+    seek.value=t;
+    root.querySelector('[data-spatial-time]').textContent=`${t.toFixed(1)} / ${trace.duration.toFixed(1)} s`;
+    playButton.textContent=audio.paused?'Play':'Pause';
+    playButton.setAttribute('aria-pressed',String(!audio.paused));
+    panels[selected].querySelectorAll('.playhead').forEach(line=>{
+      const x=800*t/Math.max(.001,trace.duration);line.setAttribute('x1',x);line.setAttribute('x2',x);
+    });
+    trace.sources.forEach((s,i)=>{
+      const row=root.querySelector(`[data-source-position="${i}"]`), w=active(s.windows,t);
+      if(!row)return;
+      row.style.opacity=selected===0||selected===i+1?'1':'.4';
+      const gt=sampleAt(s.frames,t), energy=sampleAt(s.energy,t);
+      const map=row.querySelector('[data-energy-map]');
+      map.querySelectorAll('[data-energy-bin]').forEach((bar,k)=>{
+        const position=(k+.5)/50,center=energy?Math.max(0,Math.min(1,energy[1])):0;
+        const height=energy?42*energy[2]*Math.exp(-.5*((position-center)/.07)**2):0;
+        bar.setAttribute('y',50-height);bar.setAttribute('height',height);
+        bar.setAttribute('fill-opacity',.35+.65*height/42);
+      });
+      const marker=map.querySelector('[data-gt-line]');
+      if(marker){marker.hidden=!gt;marker.style.display=gt?'':'none';if(gt){marker.setAttribute('x1',400*gt[1]);marker.setAttribute('x2',400*gt[1]);}}
+      row.querySelector('[data-location-caption]').textContent=trace.metric==='spatial_multi'
+        ?`Audio: ${region(energy?.[1])}${energy&&(energy[1]<0||energy[1]>1)?' (off-screen)':''}`
+        :`Live GT: ${region(gt?.[1])} · Audio: ${region(energy?.[1])}${energy&&(energy[1]<0||energy[1]>1)?' (off-screen)':''}`;
+    });
+    const current=root.querySelector('[data-spatial-current]');
+    if(current&&trace.metric!=='spatial_multi'&&trace.sources.length){
+      const w=active(trace.sources[0].windows,t);
+      if(w){
+        const same=w.visual_lcr!=null&&w.audio_lcr!=null&&w.visual_lcr===w.audio_lcr;
+        current.textContent=trace.metric==='spatial_moving'
+          ? `Scored ${w.start.toFixed(0)}–${w.end.toFixed(1)} s · ${w.scored?(same?'Location match':'Location mismatch'):'Not scored'}${trace.sources[0].semantic===false?' · Semantic miss':''}`
+          :'One-second preview · score uses the whole clip';
+      }
+    }
+    if(chart){
+      const x=80+690*t/trace.duration, cursor=chart.querySelector('[data-position-cursor]');
+      cursor.setAttribute('x1',x);cursor.setAttribute('x2',x);
+      const w=active(trace.sources[0].windows,t),band=chart.querySelector('[data-active-window]');
+      if(w){band.setAttribute('x',80+690*w.start/trace.duration);band.setAttribute('width',690*(w.end-w.start)/trace.duration);}
+    }
+    const r=video.getBoundingClientRect(),host=video.parentElement.getBoundingClientRect();
+    const ratio=video.videoWidth&&video.videoHeight?video.videoWidth/video.videoHeight:r.width/Math.max(1,r.height);
+    const width=Math.min(r.width,r.height*ratio),height=width/ratio;
+    Object.assign(overlay.style,{left:`${r.left-host.left+(r.width-width)/2}px`,top:`${r.top-host.top+(r.height-height)/2}px`,width:`${width}px`,height:`${height}px`});
+    overlay.innerHTML=trace.sources.map((s,i)=>{
+      const f=sampleAt(s.frames,t);if(!f)return '';
+      const opacity=selected===0||selected===i+1?1:.35;
+      return `<span class="vsp-gt-overlay" style="left:${100*f[1]}%;opacity:${opacity};--source-color:${colors[i%colors.length]}"><span style="top:${100*f[2]}%">GT · ${esc(s.label)}</span></span>`;
+    }).join('');
+  }
+  function jump(time){
+    const t=Math.max(0,Math.min(trace.duration,time));
+    audio.currentTime=t;video.currentTime=t;draw(t,true);
+  }
+  function pause(){audio.pause();video.pause();draw(Math.min(trace.duration,audio.currentTime),true);}
+  listen(playButton,'click',()=>{
+    if(audio.paused){if(audio.currentTime>=trace.duration-.02)jump(0);audio.play().catch(()=>{});}else pause();
+  });
+  listen(seek,'input',()=>jump(Number(seek.value)));
+  listen(root.querySelector('[data-spatial-volume]'),'input',e=>{panels.forEach(p=>{p.querySelector('audio').volume=Number(e.target.value);});});
+  listen(root.querySelector('[data-spatial-fullscreen]'),'click',()=>{const host=video.parentElement;if(host.requestFullscreen)host.requestFullscreen().catch(()=>{});});
+  buttons.forEach(button=>listen(button,'click',()=>{
+    const index=Number(button.dataset.listen);if(index===selected)return;
+    const t=audio.currentTime,playing=!audio.paused;
+    audio.pause();selected=index;audio=panels[index].querySelector('audio');
+    panels.forEach((panel,i)=>{panel.hidden=i!==index;});
+    buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));
+    jump(t);if(playing)audio.play().catch(()=>{});
+  }));
+  panels.forEach(panel=>{
+    const a=panel.querySelector('audio');
+    listen(a,'play',()=>{
+      document.querySelectorAll('audio,video').forEach(other=>{if(other!==a&&other!==video&&!other.paused)other.pause();});
+      video.muted=true;video.currentTime=a.currentTime;video.play().catch(()=>{});draw(a.currentTime,true);
+    });
+    listen(a,'pause',()=>{if(a===audio){video.pause();draw(Math.min(trace.duration,a.currentTime),true);}});
+    listen(a,'ended',()=>{if(a===audio)pause();});
+    listen(a,'seeked',()=>{if(a===audio){video.currentTime=a.currentTime;draw(Math.min(trace.duration,a.currentTime),true);}});
+    panel.querySelectorAll('[data-waveform]').forEach(wave=>listen(wave,'click',e=>{
+      const box=wave.getBoundingClientRect();jump((e.clientX-box.left)/box.width*trace.duration);
+    }));
+  });
+  listen(video,'volumechange',()=>{if(!video.muted)video.muted=true;});
+  listen(video,'loadedmetadata',()=>draw(Math.min(trace.duration,audio.currentTime),true));
+  if(chart)listen(chart,'click',e=>{
+    const p=chart.createSVGPoint();p.x=e.clientX;p.y=e.clientY;
+    jump((p.matrixTransform(chart.getScreenCTM().inverse()).x-80)/690*trace.duration);
+  });
+  const resize=new ResizeObserver(()=>draw(Math.min(trace.duration,audio.currentTime),true));resize.observe(video);
+  function tick(){
+    if(!root.isConnected){controller.abort();panels.forEach(p=>p.querySelector('audio').pause());video.pause();resize.disconnect();return;}
+    if(!audio.paused){
+      if(!root.getClientRects().length||audio.currentTime>=trace.duration)pause();
+      else if(Math.abs(video.currentTime-audio.currentTime)>.2)video.currentTime=audio.currentTime;
+    }
+    draw(Math.min(trace.duration,audio.currentTime));requestAnimationFrame(tick);
+  }
+  draw(0,true);requestAnimationFrame(tick);
+}
+"""
+
+SPATIAL_CSS = """
+.vsp {max-width:980px;margin:auto;padding:12px 16px;border:1px solid var(--border-color-primary,#d5dce5);border-radius:12px;color:var(--body-text-color,#273343)}
+.vsp * {box-sizing:border-box}.vsp [hidden] {display:none!important}
+.vsp button {font:inherit;cursor:pointer;border:1px solid var(--border-color-primary,#d5dce5);border-radius:7px;padding:5px 11px;background:var(--background-fill-primary,white);color:inherit}
+.vsp button:focus-visible,.vsp input:focus-visible {outline:2px solid #277da8;outline-offset:2px}
+.vsp-layout {display:grid;grid-template-columns:minmax(0,1.3fr) minmax(240px,.9fr);gap:18px;align-items:start}.vsp-audio,.vsp-visual {min-width:0}
+.vsp-score {display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin-bottom:10px;font-size:13px}
+.vsp-score strong {font-size:16px}.vsp-video {position:relative;background:#14171d;border-radius:8px;overflow:hidden}
+.vsp-video video {display:block;width:100%;height:clamp(220px,36vh,320px);object-fit:contain}
+.vsp-video:fullscreen video {height:100vh}.vsp-overlay {position:absolute;pointer-events:none;overflow:hidden}
+.vsp-gt-overlay {position:absolute;top:0;bottom:0;border-left:2px dashed var(--source-color);filter:drop-shadow(0 0 1px white)}
+.vsp-gt-overlay>span {position:absolute;left:4px;transform:translateY(-50%);padding:2px 5px;background:#16202bd9;border-radius:4px;color:white;white-space:nowrap;font-size:11px}
+.vsp-controls {display:grid;grid-template-columns:auto minmax(30px,1fr) auto;align-items:center;gap:9px;margin:9px 0;font-size:12px}.vsp-controls input[type=range] {padding:0;min-width:0;cursor:pointer;accent-color:#277da8}
+.vsp-controls [data-spatial-seek] {flex:1}.vsp-controls [data-spatial-time] {white-space:nowrap;font-variant-numeric:tabular-nums}.vsp-volume {grid-column:1/3;display:flex;align-items:center;gap:5px}.vsp-volume input {width:55px}
+.vsp-legend,.vsp-note {font-size:12px;opacity:.8;margin:5px 0}.vsp-legend {display:flex;align-items:center;gap:13px}
+.vsp-position {display:grid;grid-template-columns:90px minmax(0,1fr);gap:4px 12px;align-items:center;margin:8px 0}
+.vsp-position>strong {font-size:12px;color:var(--source-color);overflow-wrap:anywhere}.vsp-position small {grid-column:2;font-size:11px;opacity:.8}
+.vsp-rail-wrap {display:flex;align-items:center;gap:8px;font-size:11px}.vsp-energy {display:block;flex:1;width:100%;height:54px;border-radius:7px;background:#e8edf4;overflow:hidden}
+.vsp-gt-key {display:inline-block;height:16px;border-left:2px solid currentColor;vertical-align:middle;margin-right:4px}
+.vsp-tracks {display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 5px}.vsp-tracks button {padding:3px 10px;font-size:12px}.vsp-tracks button[aria-pressed=true] {background:#277da8;color:white;border-color:#277da8}
+.vsp-waveform [data-waveform] {display:block}.vsp details {margin-top:9px;padding-top:8px;border-top:1px solid var(--border-color-primary,#d5dce5);font-size:13px}.vsp summary {cursor:pointer;font-weight:600}
+.vsp-order {display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;margin:5px 0}.vsp-order-label {width:45px;opacity:.8}
+@media(max-width:680px){.vsp-layout {grid-template-columns:1fr;gap:8px}.vsp-video video {height:210px}}
+@media(max-width:480px){.vsp {padding:10px}.vsp-volume {display:none}.vsp-controls [data-spatial-fullscreen] {grid-column:3}.vsp-position {grid-template-columns:65px minmax(0,1fr);gap:3px 7px}.vsp-video video {height:210px}.vsp-controls {gap:6px}}
+"""
+
 PLAYER_JS = """
 const audio = element.querySelector('audio');
 if (audio) {
@@ -37,6 +196,7 @@ if (audio) {
   audio.addEventListener('timeupdate', () => {
     const x = Number.isFinite(audio.duration) && audio.duration ? 800*audio.currentTime/audio.duration : 0;
     element.querySelectorAll('.playhead').forEach(line => { line.setAttribute('x1',x); line.setAttribute('x2',x); });
+
   });
   element.querySelectorAll('[data-waveform]').forEach(wave => wave.addEventListener('click', event => {
     if (!Number.isFinite(audio.duration)) return;
@@ -44,7 +204,7 @@ if (audio) {
     audio.currentTime = Math.max(0, Math.min(1, (event.clientX-box.left)/box.width))*audio.duration;
     seekVideo();
   }));
-  if (audio.hasAttribute('data-sync') && panel) {
+  if (audio.hasAttribute('data-sync') && panel && !element.closest('.spatial-sample')) {
     const bindVideo = () => {
       const v = video();
       if (!v) return;
@@ -83,7 +243,7 @@ def digest(path):
     return value.hexdigest()
 
 
-def audio_view(path, sync=False):
+def audio_view(path, sync=False, compact=False):
     import numpy as np
     import soundfile as sf
     samples, rate = sf.read(path, always_2d=True, dtype='float32')
@@ -100,15 +260,15 @@ def audio_view(path, sync=False):
             x = (i + .5) * 800 / len(chunks)
             bars.append(f'M{x:.1f},{30-27*float(chunk.max())/peak:.1f}V{30-27*float(chunk.min())/peak:.1f}')
         rows.append(f'<div style="font-size:12px;opacity:.75">{name}</div>'
-                    '<svg data-waveform viewBox="0 0 800 60" preserveAspectRatio="none" '
-                    f'style="width:100%;height:60px;cursor:crosshair" role="img" aria-label="{name} waveform">'
+                    f'<svg data-waveform viewBox="0 0 800 60" preserveAspectRatio="none" '
+                    f'style="width:100%;height:{25 if compact else 60}px;cursor:crosshair" role="img" aria-label="{name} waveform">'
                     '<path d="M0,30H800" stroke="#b7c5d6" opacity=".5"/>'
                     f'<path d="{"".join(bars)}" fill="none" stroke="#477eb4" stroke-width="1"/>'
                     '<line class="playhead" x1="0" x2="0" y1="0" y2="60" stroke="#e78345" stroke-width="2"/></svg>')
     url = '/gradio_api/file=' + quote(str(Path(path).resolve()), safe='/')
-    return (''.join(rows) + f'<audio {"data-sync" if sync else ""} controls preload="metadata" '
+    return (''.join(rows) + f'<audio {"data-sync" if sync else ""} {"hidden" if compact else "controls"} preload="metadata" '
             f'style="width:100%" src="{html.escape(url, quote=True)}"></audio>'
-            f'<div style="font-size:12px;opacity:.7">{count} channel{"s" if count != 1 else ""} · {len(samples)/rate:.1f} s</div>'
+            + ('' if compact else f'<div style="font-size:12px;opacity:.7">{count} channel{"s" if count != 1 else ""} · {len(samples)/rate:.1f} s</div>')
             + ('<button type="button" style="margin-top:8px;padding:8px 14px;border:1px solid #9aa8b5;border-radius:8px">Play / pause with video</button>' if sync else ''))
 
 
@@ -117,6 +277,8 @@ class SampleDemo:
         self.task = task
         self.dimension = dimension
         self.temporal = dimension == 'temporal'
+        self.spatial = dimension == 'spatial'
+        self.annotated = self.temporal or self.spatial
         self.metric = METRIC_NAMES[dimension][task]
         self.data_root = Path(data_root).resolve()
         self.cache_dir = Path(cache_dir).resolve()
@@ -124,15 +286,15 @@ class SampleDemo:
         self.seed = seed
         self.taxonomy = json.loads((ROOT / 'v2sa/assets/taxonomy.json').read_text())
         settings = json.loads(Path(model_config).read_text()) if model_config else {}
-        needed = ['semantic', 'separate', 'temporal'] if self.temporal else ['soundscape'] if task == 'soundscape' else ['semantic', 'separate'] if task == 'multi_source' else ['semantic']
+        needed = (['semantic', 'separate'] if task == 'multi_source' else ['semantic']) if self.spatial else ['semantic', 'separate', 'temporal'] if self.temporal else ['soundscape'] if task == 'soundscape' else ['semantic', 'separate'] if task == 'multi_source' else ['semantic']
         self.config = {key: settings[key] for key in needed if key in settings}
         # UI-only edits do not invalidate model predictions.
         self.version = {name: digest(ROOT / name) for name in
                         ('v2sa/models.py', 'v2sa/inference.py', 'v2sa/metrics.py', 'v2sa/io.py',
-                         'v2sa/sync.py', 'v2sa/video.py', 'v2sa/assets/taxonomy.json', 'v2sa/assets/soundscape-prompt.txt')}
+                         'v2sa/sync.py', 'v2sa/video.py', 'v2sa/assets/taxonomy.json', 'v2sa/assets/soundscape-prompt.txt') + (('v2sa/spatial.py',) if self.spatial else ())}
         with (self.data_root / 'metadata' / f'{task}.tsv').open(newline='') as handle:
             rows = list(csv.DictReader(handle, delimiter='\t', quoting=csv.QUOTE_NONE))
-        sample = sample or (TEMPORAL_DEFAULTS.get(task) if self.temporal else DEFAULTS.get(task))
+        sample = sample or (TEMPORAL_DEFAULTS.get(task) if self.temporal else SPATIAL_DEFAULTS.get(task) if self.spatial else DEFAULTS.get(task))
         found = [row for row in rows if row['vid'] == sample] if sample else ([row for row in rows if row['scene'] == 'metro_station'][:1] if task == 'soundscape' else rows[:1])
         if len(found) != 1:
             raise ValueError(f'Expected one selected {task} entry for {sample}.')
@@ -165,13 +327,15 @@ class SampleDemo:
             raise ValueError('Select exactly one expected label.')
         if self.task == 'multi_source' and len(labels) < 2:
             raise ValueError('Select at least two expected sources.')
-        if self.temporal and (digest(video) != digest(self.video) or labels != self.labels):
-            raise ValueError('Temporal evaluation uses the selected video and its source annotations; replace only the audio.')
+        if self.annotated and (digest(video) != digest(self.video) or labels != self.labels):
+            raise ValueError('Source-aware evaluation uses the selected video and its source annotations; replace only the audio.')
         identity = {'dimension': self.dimension, 'task': self.task, 'video': digest(video), 'audio': digest(audio), 'labels': labels,
                     'sample': self.record['vid'],
-                    'sources': [{'id': source['id'], 'label': source['label'], 'mask_prefix': source.get('mask_prefix', '')}
+                    'sources': [{'id': source['id'], 'label': source['label'], 'mask_prefix': source.get('mask_prefix', ''), 'seed_offset': source.get('seed_offset')}
                                 for source in self.record['sources']],
                     'config': self.config, 'seed': seed, 'code': self.version, 'masks': self.mask_identity}
+        if self.spatial:
+            identity['geometry'] = {key: self.record[key] for key in ('fov_deg', 'visual_lcr') if key in self.record}
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         directory = self.cache_dir / key
         saved = directory / 'result.json'
@@ -183,8 +347,10 @@ class SampleDemo:
                   'audio_format': 'mono' if sf.info(audio).channels == 1 else f'{sf.info(audio).channels}ch',
                   'video': str(Path(video).resolve()), 'audio': str(Path(audio).resolve()),
                   'sources': [] if self.task == 'soundscape' else [{'id': str(i), 'label': label} for i, label in enumerate(labels)]}
-        if self.temporal:
+        if self.annotated:
             record['sources'] = copy.deepcopy(self.record['sources'])
+        if self.spatial:
+            record.update({key: self.record[key] for key in ('fov_deg', 'visual_lcr') if key in self.record})
         if self.task == 'soundscape':
             record['scene'] = labels[0]
         observations = [copy.deepcopy(record)]
@@ -212,10 +378,239 @@ def prediction_table(predictions, accepted, top_k=5):
             '<th>Match</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table>')
 
 
+def spatial_timeline(observation):
+    """Playback diagnostics only; scored observations are never modified."""
+    import av
+    import numpy as np
+    import soundfile as sf
+    from v2sa.video import MaskSequence
+    from v2sa.spatial import lcr, relative_position, stereo_position
+    from v2sa.metrics import THRESHOLDS
+    multi = observation['metric'] == 'spatial_multi'
+    with av.open(observation['video']) as video:
+        stream = video.streams.video[0]
+        fps = float(stream.average_rate)
+        duration = float(stream.duration * stream.time_base) if stream.duration is not None else video.duration / 1e6
+    duration = min(duration, sf.info(observation['audio']).duration)
+    trace = {'duration': duration, 'metric': observation['metric'], 'left_end': THRESHOLDS['spatial_left_end'],
+             'center_end': THRESHOLDS['spatial_center_end'], 'sources': []}
+    for source in observation['sources']:
+        masks = MaskSequence(source['mask'], source.get('mask_prefix', ''))
+        positions = []
+        try:
+            for i, path in enumerate(masks.paths):
+                frame = int(Path(path).stem.removeprefix('mask_'))
+                mask = masks.read(i)
+                y, x = np.nonzero(mask)
+                positions.append((frame / fps, float(np.median(x)/(mask.shape[1]-1)) if len(x) else None,
+                                  float(np.median(y)/max(1,mask.shape[0]-1)) if len(y) else None))
+        finally:
+            masks.close()
+        audio, rate = sf.read(source['source_audio'] if multi else observation['audio'], always_2d=True)
+        scored = {w['index']: w for w in source.get('spatial_windows', [])} if observation['metric'] == 'spatial_moving' else {}
+        windows = []
+        # Fold a sub-frame mux tail into the last window, rather than inventing
+        # an extra near-empty interval (e.g. a 10.001-second video).
+        count = max(1, math.ceil(duration - .02))
+        for index in range(count):
+            end = duration if index == count-1 else index+1
+            frame_positions = [p for p in positions if index <= p[0] < end and p[1] is not None]
+            x = float(np.median([p[1] for p in frame_positions])) if frame_positions else None
+            segment = audio[round(index*rate):min(round(end*rate),len(audio))]
+            audio_x = None
+            if len(segment) >= (4096 if multi else 2) and np.sum(segment**2) > 1e-18:
+                audio_x = relative_position(segment, rate) if multi else stereo_position(segment, observation['fov_deg'])['audio_x']
+            row = {'start': index, 'end': end, 'visual_x': x, 'audio_x': audio_x, 'scored': index in scored}
+            if index in scored:
+                row.update({k: scored[index][k] for k in ('visual_x','audio_x','visual_lcr','audio_lcr')})
+                row['match'] = row['visual_lcr'] == row['audio_lcr']
+            else:
+                row.update(visual_lcr=lcr(x) if x is not None else None, audio_lcr=lcr(audio_x) if audio_x is not None else None, match=None)
+            windows.append(row)
+        # UI-only energy ridge: short-window localization and measured RMS.
+        # Keep the scored one-second observations above unchanged.
+        energy = []
+        radius = max(round(rate*.1), 4096 if multi else 1)
+        for tick in range(math.ceil(duration*20)):
+            time = tick/20
+            middle = round(time*rate)
+            segment = audio[max(0,middle-radius):min(len(audio),middle+radius)]
+            rms = float(np.sqrt(np.mean(segment**2))) if len(segment) else 0.
+            x = None
+            if rms > 1e-9 and len(segment) >= (4096 if multi else 2):
+                x = relative_position(segment, rate) if multi else stereo_position(segment, observation['fov_deg'])['audio_x']
+            energy.append([time, x, rms])
+        peak = max((frame[2] for frame in energy), default=0.)
+        for frame in energy:
+            frame[2] = frame[2]/peak if peak > 1e-9 else 0.
+        # Preserve missing detections and actual mask-frame timestamps; a light
+        # five-frame-per-second overlay needs no rendered videos or model calls.
+        preview = []
+        previous = None
+        for position in positions:
+            slot = math.floor(position[0]*5)
+            if slot != previous:
+                preview.append(position); previous = slot
+        trace['sources'].append({'id': source['id'], 'label': source['label'], 'windows': windows, 'frames': preview, 'energy': energy})
+    return trace
+
+
+def cached_spatial_timeline(data):
+    import inspect
+    version = hashlib.sha256((inspect.getsource(spatial_timeline) + digest(ROOT/'v2sa/spatial.py')).encode()).hexdigest()
+    # Store the small derived trace beside this demo's result, never with data.
+    directory = Path(data['_demo_cache']) if '_demo_cache' in data else None
+    if directory is None:
+        return spatial_timeline(data['observation'])
+    target = directory/'spatial-timeline.json'
+    if target.is_file():
+        stored = json.loads(target.read_text())
+        if stored['version'] == version:
+            return stored['trace']
+    trace = spatial_timeline(data['observation'])
+    temporary = target.with_suffix('.tmp')
+    temporary.write_text(json.dumps({'version': version, 'trace': trace}, allow_nan=False))
+    temporary.replace(target)
+    return trace
+
+
+def spatial_view(observation, result=None, trace=None):
+    """Keep the video, stereo playback and localization in one compact card."""
+    import soundfile as sf
+    from v2sa.metrics import THRESHOLDS
+    colors = ['#277da8', '#df8c36', '#5c9e60', '#9565ac']
+    trace = copy.deepcopy(trace) if trace is not None else {
+        'duration': sf.info(observation['audio']).duration, 'metric': observation['metric'],
+        'left_end': THRESHOLDS['spatial_left_end'], 'center_end': THRESHOLDS['spatial_center_end'], 'sources': []}
+    if result is not None:
+        for source, scored in zip(trace['sources'], result['sources']):
+            source['semantic'] = bool(scored['semantic'])
+    multi = observation['metric'] == 'spatial_multi'
+    payload = html.escape(json.dumps(trace, allow_nan=False), quote=True)
+    media_url = lambda path: html.escape('/gradio_api/file=' + quote(str(Path(path).resolve()), safe='/'), quote=True)
+    parts = [f'<style>{SPATIAL_CSS}</style><section class="vsp" data-spatial-view data-trace="{payload}">']
+    if result is not None:
+        explain = ('Semantics + source order' if multi else 'Semantics + whole-clip L/C/R' if observation['metric'] == 'spatial_static'
+                   else 'Semantics + one-second L/C/R')
+        parts.append(f'<header class="vsp-score"><strong>Score {result["score"]:.3f}</strong><span>{explain}</span></header>')
+    else:
+        parts.append('<div class="vsp-note">Preview · evaluate the audio to show source positions and scores.</div>')
+    parts.extend(['<div class="vsp-layout"><div class="vsp-visual">',
+        f'<div class="vsp-video"><video muted playsinline preload="metadata" aria-label="Original video, muted" src="{media_url(observation["video"])}"></video><div class="vsp-overlay" data-spatial-overlay></div></div>'])
+    if trace['sources']:
+        parts.append('<div class="vsp-legend"><strong>Relative audio location</strong><span>Height = RMS level</span></div>' if multi else
+                     '<div class="vsp-legend"><strong>Audio location</strong><span><i class="vsp-gt-key"></i>GT</span><span>Ridge height = RMS level</span></div>')
+        for i, source in enumerate(trace['sources']):
+            color = colors[i % len(colors)]
+            parts.append(f'<div class="vsp-position" data-source-position="{i}" style="--source-color:{color}"><strong>{html.escape(source["label"])}</strong>'
+                         '<div class="vsp-rail-wrap"><span>L</span><svg class="vsp-energy" data-energy-map viewBox="0 0 400 56" preserveAspectRatio="none" role="img" aria-label="Audio location and relative RMS level">'
+                         f'<rect x="{400*trace["left_end"]}" y="0" width="{400*(trace["center_end"]-trace["left_end"])}" height="56" fill="#cad4e1" opacity=".5"/>')
+            for k in range(50):
+                parts.append(f'<rect data-energy-bin x="{k*8+.5}" y="50" width="7" height="0" rx="1.5" fill="{color}"/>')
+            parts.append('<text x="200" y="11" text-anchor="middle" font-size="10" fill="#53616f">C</text>')
+            if not multi:
+                parts.append('<line data-gt-line x1="0" x2="0" y1="2" y2="54" stroke="#172b45" stroke-width="2" style="display:none"/>')
+            parts.append('</svg><span>R</span></div><small data-location-caption></small></div>')
+        parts.append('<div class="vsp-note" data-spatial-current></div>')
+    parts.append('</div><div class="vsp-audio"><strong>Listen</strong>')
+    tracks = [('Mix' if multi else 'Stereo audio', observation['audio'])]
+    if multi and result is not None:
+        tracks += [(source['label'], source['source_audio']) for source in observation['sources']]
+    if len(tracks) > 1:
+        parts.append('<div class="vsp-tracks" role="group" aria-label="Listen to mix or separated source">')
+        for i, (label, path) in enumerate(tracks):
+            parts.append(f'<button type="button" data-listen="{i}" aria-pressed="{str(i==0).lower()}">{html.escape(label)}</button>')
+        parts.append('</div>')
+    parts.append('<div class="vsp-note">Both channels play together · video muted</div>')
+    for i, (label, path) in enumerate(tracks):
+        parts.append(f'<div class="vsp-waveform" data-audio-track="{i}" {"hidden" if i else ""}>{audio_view(path, compact=True)}</div>')
+    parts.extend([
+        '<div class="vsp-controls"><button type="button" data-spatial-play aria-pressed="false">Play</button>',
+        f'<input data-spatial-seek aria-label="Playback time" type="range" min="0" max="{trace["duration"]}" step="0.01" value="0">',
+        f'<output data-spatial-time>0.0 / {trace["duration"]:.1f} s</output>',
+        '<label class="vsp-volume">Volume<input data-spatial-volume aria-label="Audio volume" type="range" min="0" max="1" step="0.05" value="1"></label>',
+        '<button type="button" data-spatial-fullscreen aria-label="Fullscreen video" title="Fullscreen video">⛶</button></div>'])
+    if multi and result is not None:
+        def ordering(field):
+            entries = sorted(enumerate(observation['sources']), key=lambda pair: pair[1][field])
+            return ' → '.join(f'<strong style="color:{colors[i%len(colors)]}">{html.escape(source["label"])}</strong>' for i, source in entries)
+        parts.append('<div class="vsp-note">Scored order · whole clip, left → right</div>')
+        for field, label in [('visual_x', 'Video'), ('audio_x', 'Audio')]:
+            parts.append(f'<div class="vsp-order"><span class="vsp-order-label">{label}</span>{ordering(field)}</div>')
+        parts.append('<div class="vsp-note">Each pair needs a semantic match and correct order.</div>')
+    parts.append('</div></div>')
+    if result is None:
+        return ''.join(parts) + '</section>'
+    parts.append('<details><summary>How the score is computed</summary><p>The ridge peak is a short-window stereo location estimate; height shows RMS relative to that track’s peak. Ridge width is fixed for display. The GT line follows the source mask. The score uses the original window or whole-clip estimates below.</p>')
+    if multi:
+        parts.append('<p>Each pair requires both semantic matches and the same left-to-right source order. Live audio bars are relative stereo cues, not calibrated screen coordinates; the score uses whole-clip estimates.</p>')
+    parts.append('<p>Positions over time · solid = video; dashed = audio. Click the timeline to seek.</p>')
+    height = 60 + 130*len(trace['sources'])
+    parts.append(f'<svg data-position-timeline viewBox="0 0 800 {height}" style="width:100%;cursor:crosshair" role="img" aria-label="Source positions versus time"><rect data-active-window x="80" y="10" width="0" height="{height-35}" fill="#94a3b8" opacity=".13"/>')
+    def posx(t): return 80 + 690*t/max(.001,trace['duration'])
+    for index, source in enumerate(trace['sources']):
+        top = 28 + index*130; color = colors[index % len(colors)]
+        parts.append(f'<text x="80" y="{top-10}" font-size="13" fill="{color}">{html.escape(source["label"])}</text>')
+        if not multi:
+            for lo,hi,name in [(0,trace['left_end'],'L'),(trace['left_end'],trace['center_end'],'C'),(trace['center_end'],1,'R')]:
+                y=top+90*(1-hi)
+                parts.append(f'<rect x="80" y="{y}" width="690" height="{90*(hi-lo)}" fill="#94a3b8" opacity=".1"/><text x="55" y="{top+90*(1-(lo+hi)/2)+4}" font-size="11" fill="currentColor">{name}</text>')
+        else:
+            parts.append(f'<text x="0" y="{top+9}" font-size="11" fill="currentColor">Right / 1</text><text x="0" y="{top+88}" font-size="11" fill="currentColor">Left / 0</text><path d="M80,{top}H770M80,{top+90}H770" stroke="#a9b2bd" opacity=".4"/>')
+        for key,dash in [('visual_x',''),('audio_x','stroke-dasharray="6,4"')]:
+            paths=[]; previous=None
+            for w in source['windows']:
+                value=w[key]
+                if value is None: previous=None;continue
+                x1,x2=posx(w['start']),posx(w['end']);y=top+90*(1-min(1,max(0,value)))
+                command='M' if previous is None else 'L'
+                paths.append(f'{command}{x1:.2f},{y:.2f}H{x2:.2f}')
+                previous=value
+            parts.append(f'<path d="{" ".join(paths)}" stroke="{color}" stroke-width="2.5" fill="none" {dash}/>')
+        if observation['metric']=='spatial_moving':
+            for w in source['windows']:
+                status='✓' if w['scored'] and w['match'] else '×' if w['scored'] else '–'
+                color_status='#32845a' if status=='✓' else '#b34a4a' if status=='×' else '#8b96a6'
+                parts.append(f'<text x="{posx((w["start"]+w["end"])/2):.2f}" y="{top+108}" text-anchor="middle" font-size="13" fill="{color_status}">{status}</text>')
+    for i in range(min(10,math.ceil(trace['duration']))+1):
+        t=trace['duration']*i/max(1,min(10,math.ceil(trace['duration'])))
+        parts.append(f'<text x="{posx(t):.2f}" y="{height-7}" text-anchor="middle" font-size="11" fill="currentColor">{t:.1f}s</text>')
+    parts.append(f'<line data-position-cursor x1="80" x2="80" y1="10" y2="{height-25}" stroke="currentColor" stroke-width="1.5"/></svg>')
+    if multi:
+        parts.append('<p style="font-size:13px;margin-top:10px">Timeline = diagnostic only. The score compares whole-clip source ordering. Audio values are relative stereo cues, not calibrated screen coordinates.</p>')
+        labels={s['id']:html.escape(s['label']) for s in observation['sources']}
+        parts.append('<table style="width:100%;text-align:left;margin-top:8px"><thead><tr><th>Pair</th><th>Semantics</th><th>Order</th><th>Joint</th></tr></thead><tbody>')
+        for p in result['pairs']:
+            mark=lambda x:'Pass' if x else 'Fail'
+            parts.append(f'<tr><td>{labels[p["source_a"]]} / {labels[p["source_b"]]}</td><td>{mark(p["semantic"])}</td><td>{mark(p["spatial"])}</td><td>{mark(p["score"])}</td></tr>')
+        parts.append('</tbody></table>')
+    elif observation['metric']=='spatial_static':
+        w=observation['sources'][0]['spatial_windows'][0]
+        parts.append(f'<p style="font-size:13px;margin-top:10px">Timeline = diagnostic only. Scored clip: annotated region <strong>{w["visual_lcr"]}</strong>; whole-clip audio region <strong>{w["audio_lcr"]}</strong>. Static scoring does not use the per-second mask trajectory.</p>')
+    else:
+        parts.append('<p style="font-size:13px;margin-top:10px">Each scored second compares video and audio L/C/R. ✓ = location match; × = mismatch; – = not scored. A semantic match is also required for credit.</p>')
+        parts.append('<details><summary>Scored window values</summary><table style="width:100%;text-align:left"><tr><th>Time</th><th>Video x / region</th><th>Audio x / region</th><th>Location</th></tr>')
+        for w in observation['sources'][0]['spatial_windows']:
+            parts.append(f'<tr><td>{w["index"]}–{w["index"]+1}s</td><td>{w["visual_x"]:.2f} / {w["visual_lcr"]}</td><td>{w["audio_x"]:.2f} / {w["audio_lcr"]}</td><td>{"Match" if w["visual_lcr"]==w["audio_lcr"] else "Mismatch"}</td></tr>')
+        parts.append('</table></details>')
+    parts.append('</details></section>')
+    return ''.join(parts)
+
 def run_sample(engine, video, audio, labels, seed=None):
     data, cached = engine.evaluate(video, audio, labels, seed=seed)
     result = data['result']
-    if engine.temporal:
+    if engine.spatial:
+        data['_demo_cache'] = str(engine.cache_dir / data['cache_key'])
+        data['spatial_timeline'] = cached_spatial_timeline(data)
+        if engine.task == 'multi_source':
+            hits = sum(p['score'] for p in result['pairs'])
+            detail = f'**{hits:g}/{len(result["pairs"])} pairs pass** · Both sources must be present and correctly ordered.'
+        else:
+            source = result['sources'][0]
+            windows = data['observation']['sources'][0]['spatial_windows']
+            hits = sum(w['visual_lcr'] == w['audio_lcr'] for w in windows)
+            detail = f'Semantics: **{"match" if source["semantic"] else "miss"}** · Location matches: **{hits}/{len(windows)} windows**.'
+    elif engine.temporal:
         hits = sum(source['score'] for source in result['sources'])
         detail = f'**{hits:g}/{len(result["sources"])} sources pass** · Semantic match and DeSync ≤ 0.7 s.'
     elif engine.task == 'soundscape':
@@ -226,12 +621,60 @@ def run_sample(engine, video, audio, labels, seed=None):
     return f'### Score: {result["score"]:.3f}\n{detail} · Seed {data["identity"]["seed"]} · {"Cached" if cached else "Fresh"}.', data
 
 
+def build_spatial_tab(engine, gr):
+    with gr.Column(elem_classes=['sample-panel', 'spatial-sample']):
+        video, audio = gr.State(str(engine.video)), gr.State(str(engine.audio))
+        state = gr.State(None)
+        summary = gr.Markdown(visible=False)
+
+        @gr.render(inputs=[state, audio])
+        def show_result(data, chosen_audio):
+            if data:
+                obs = data['observation']
+                gr.HTML(spatial_view(obs, data['result'], data['spatial_timeline']), js_on_load=SPATIAL_JS)
+                with gr.Accordion('Semantic predictions', open=False):
+                    for source, result in zip(obs['sources'], data['result']['sources']):
+                        gr.Markdown(f'**{html.escape(source["label"])} · {"Match" if result["semantic"] else "Miss"}**')
+                        accepted = set(engine.taxonomy['equivalents'].get(source['label'], [])) | {source['label']}
+                        gr.HTML(prediction_table(source['pred_classes'], accepted))
+            else:
+                preview = dict(engine.record, video=str(engine.video), audio=chosen_audio)
+                gr.HTML(spatial_view(preview), js_on_load=SPATIAL_JS)
+
+        with gr.Accordion('Evaluate another audio', open=False):
+            labels = gr.Textbox(value=', '.join(engine.labels), label='Expected sources (sem_class)', interactive=False,
+                                info='The video and source annotations stay fixed. Replace only its stereo audio.')
+            upload = gr.UploadButton('Replace audio', file_types=['audio'], type='filepath')
+            seed = gr.Number(value=engine.seed, label='Seed', precision=0, minimum=0, maximum=2**32-1)
+            with gr.Row():
+                evaluate = gr.Button('Evaluate', variant='primary')
+                reset = gr.Button('Restore GT example')
+
+        def run(v, a, expected, chosen_seed):
+            try:
+                return run_sample(engine, v, a, [label.strip() for label in expected.split(',') if label.strip()], chosen_seed)
+            except Exception as error:
+                raise gr.Error(str(error)) from error
+
+        inputs, outputs = [video, audio, labels, seed], [summary, state]
+        engine.initial_callback = (run, inputs, outputs)
+        name = f'spatial_{engine.task}'
+        evaluate.click(run, inputs, outputs, concurrency_limit=1, concurrency_id='evaluation', api_name=name)
+        upload.upload(lambda path: (path, '', None), upload, [audio, summary, state], api_name=f'upload_{name}')
+        seed.input(lambda: ('', None), outputs=outputs)
+        reset.click(lambda: (str(engine.audio), engine.seed), outputs=[audio, seed]).then(
+            lambda: run(str(engine.video), str(engine.audio), ', '.join(engine.labels), engine.seed), outputs=outputs,
+            concurrency_limit=1, concurrency_id='evaluation')
+
+
 def build_tab(engine, gr):
-    with gr.Column():
+    if engine.spatial:
+        return build_spatial_tab(engine, gr)
+    with gr.Column(elem_classes=['sample-panel'], elem_id=f'{engine.dimension}-{engine.task}-panel'):
         with gr.Column(elem_classes=['sem-panel']):
             with gr.Row():
                 video = gr.Video(value=str(engine.video), label='Original video · muted', sources=['upload'],
-                                 interactive=not engine.temporal, height=300)
+                                 interactive=not engine.annotated, height=300)
                 with gr.Column():
                     gr.Markdown('### Evaluated audio')
                     preview = gr.HTML(audio_view(engine.audio, sync=True), js_on_load=PLAYER_JS)
@@ -239,8 +682,8 @@ def build_tab(engine, gr):
                     audio = gr.State(str(engine.audio))
         labels = gr.Textbox(value=', '.join(engine.labels),
                             label='Expected scene' if engine.task == 'soundscape' else 'Expected sources (sem_class)',
-                            interactive=not engine.temporal,
-                            info='Source masks belong to this video; replace its audio to compare a prediction.' if engine.temporal else
+                            interactive=not engine.annotated,
+                            info='Source masks belong to this video; replace its audio to compare a prediction.' if engine.annotated else
                                  'Comma-separated labels. Update them for a new video; retain them when replacing only the soundtrack.')
         with gr.Row():
             seed = gr.Number(value=engine.seed, label='Seed', precision=0, minimum=0, maximum=2**32 - 1,
@@ -299,7 +742,7 @@ def build_tab(engine, gr):
         upload.upload(lambda path: (path, audio_view(path, sync=True), '', None), upload, [audio, preview, summary, state],
                       api_name=f'upload_{name}')
         seed.input(lambda: ('', None), outputs=[summary, state])
-        if not engine.temporal:
+        if not engine.annotated:
             video.upload(lambda: ('', None), outputs=[summary, state])
             labels.input(lambda: ('', None), outputs=[summary, state])
         reset.click(lambda: (str(engine.video), str(engine.audio), ', '.join(engine.labels), audio_view(engine.audio, sync=True), engine.seed),
@@ -338,6 +781,7 @@ def parse_args():
     parser.add_argument('--model-config', type=Path, required=True)
     parser.add_argument('--cache-dir', type=Path, default=Path('outputs/demo'))
     parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--dimension', choices=list(PAGES), help='Show one dimension; defaults to all available dimensions.')
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=7860)
     return parser.parse_args()
@@ -349,7 +793,7 @@ def main():
     base = args.data_root.parent if args.data_root.name in PAGES else args.data_root
     engines = {group: {task: SampleDemo(base / group, args.model_config, args.cache_dir, seed=args.seed,
                                       task=task, dimension=group) for task in tasks}
-               for group, tasks in PAGES.items() if (base / group / 'metadata').is_dir()}
+               for group, tasks in PAGES.items() if (base / group / 'metadata').is_dir() and (args.dimension is None or group == args.dimension)}
     if not engines:
         raise ValueError('No supported dimension metadata found under --data-root.')
     allowed = [str(args.cache_dir.resolve())] + [str(p) for entries in engines.values() for engine in entries.values()

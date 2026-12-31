@@ -1,4 +1,4 @@
-"""Fresh semantic and temporal observations using isolated model environments."""
+"""Fresh semantic, temporal, and spatial observations using isolated model environments."""
 import hashlib
 import json
 import os
@@ -50,23 +50,32 @@ def infer(records, output, config, seed):
         audio, rate = sf.read(record['audio'], always_2d=True)
         if audio.shape[1] not in (1, 2) or not len(audio) or not np.isfinite(audio).all():
             raise ValueError(f'Empty/non-finite audio: {record["audio"]}')
+        if record['metric'].startswith('spatial_') and audio.shape[1] != 2:
+            raise ValueError('Spatial evaluation requires exactly two audio channels.')
         record['audio_format'] = 'mono' if audio.shape[1] == 1 else f'{audio.shape[1]}ch'
         mono_path = directory / 'mixture-mono.wav'
-        sf.write(mono_path, audio.mean(1), rate, subtype='FLOAT')
+        if record['metric'] == 'spatial_multi':
+            mono_path = Path(record['audio'])
+        else:
+            sf.write(mono_path, audio.mean(1), rate, subtype='FLOAT')
         paths[id(record)] = str(mono_path)
         record['provenance'] = {'model_config': config, 'seed': seed, 'observations': 'Fresh model inference'}
+        if record['metric'] == 'spatial_multi':
+            record['provenance']['spatial_extraction'] = {'precision': 'fp32', 'channels': 'independent', 'seed': 'base seed + canonical source offset'}
         for field in ('scene_predictions', 'scene_reason', 'scene_seed', 'scene_attempts'):
             record.pop(field, None)
         for index, source in enumerate(record['sources']):
-            for field in ('pred_classes', 'source_audio', 'desync_s', 'desync_windows', 'masked_video'):
+            for field in ('pred_classes', 'source_audio', 'desync_s', 'desync_windows', 'masked_video', 'spatial_windows', 'visual_x', 'audio_x'):
                 source.pop(field, None)
-            if record['metric'] == 'semantic_multi' or record['metric'].startswith('temporal_'):
+            if record['metric'] == 'semantic_multi' or record['metric'] == 'spatial_multi' or record['metric'].startswith('temporal_'):
                 item = {'audio': str(mono_path), 'label': source['label'],
                         'output_audio': str(directory / f'source-{index}.wav')}
                 if record['metric'].startswith('temporal_'):
                     # Keep the research GT namespace for every input. Selection,
                     # request order, and audio file location must not change RNG.
                     item['seed_key'] = ['gt', record['vid'], source['id']]
+                if record['metric'] == 'spatial_multi':
+                    item.update(independent_channels=True, precision='fp32', seed_offset=source['seed_offset'])
                 separation.append(item)
                 sources.append(source)
     for source, prediction in zip(sources, run_model('separate', separation, config, output, seed)):
@@ -74,7 +83,7 @@ def infer(records, output, config, seed):
     items, sources = [], []
     for record in records:
         for source in record['sources']:
-            single = record['metric'] in {'semantic_single', 'temporal_sustained', 'temporal_transient'}
+            single = record['metric'] in {'semantic_single', 'temporal_sustained', 'temporal_transient', 'spatial_static', 'spatial_moving'}
             items.append({'audio': paths[id(record)] if single else source['source_audio']})
             sources.append(source)
     for source, prediction in zip(sources, run_model('semantic', items, config, output, seed)):
@@ -96,6 +105,10 @@ def infer(records, output, config, seed):
             sources.append(source)
     for source, prediction in zip(sources, run_model('temporal', items, config, output, seed)):
         source.update(prediction)
+    from .spatial import observe
+    for record in records:
+        if record['metric'].startswith('spatial_'):
+            observe(record)
     # The final observations contain these responses; keep only stage logs/audio.
     for pattern in ('*-request.json', '*-response.json'):
         for path in output.glob(pattern):
