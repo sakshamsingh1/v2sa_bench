@@ -64,6 +64,8 @@ def main():
                                         for row in results for source in row['sources']])
     write_tsv(output / 'per_pair.tsv', [{'metric': row['metric'], 'vid': row['vid'], **pair}
                                       for row in results for pair in row.get('pairs', [])])
+    write_tsv(output / 'per_transition.tsv', [{'metric': row['metric'], 'vid': row['vid'], **step}
+                                            for row in results for step in row.get('transitions', [])])
     summary = summarize(results)
     write_tsv(output / 'summary.tsv', summary)
     for row in summary:

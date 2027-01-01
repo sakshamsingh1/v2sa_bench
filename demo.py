@@ -13,10 +13,10 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parent
 TASKS = {'single_source': 'Single-source', 'multi_source': 'Multi-source', 'soundscape': 'Soundscape'}
 PAGES = {'semantics': TASKS, 'temporal': {'multi_source': 'Multi-source', 'sustained': 'Sustained', 'transient': 'Transient'},
-         'spatial': {'single_moving': 'Moving', 'single_static': 'Static', 'multi_source': 'Multi-source'}}
+         'spatial': {'single_moving': 'Moving', 'single_static': 'Static', 'multi_source': 'Multi-source', 'depth_loudness': 'Depth–loudness'}}
 METRIC_NAMES = {'semantics': {'single_source': 'semantic_single', 'multi_source': 'semantic_multi', 'soundscape': 'soundscape'},
                 'temporal': {'sustained': 'temporal_sustained', 'transient': 'temporal_transient', 'multi_source': 'temporal_multi'},
-                'spatial': {'single_static': 'spatial_static', 'single_moving': 'spatial_moving', 'multi_source': 'spatial_multi'}}
+                'spatial': {'single_static': 'spatial_static', 'single_moving': 'spatial_moving', 'multi_source': 'spatial_multi', 'depth_loudness': 'spatial_depth'}}
 SCENES = ['airport', 'bus', 'metro', 'metro_station', 'park', 'public_square',
           'shopping_mall', 'street_pedestrian', 'street_traffic', 'tram']
 DEFAULTS = {'single_source': '4Vq6WDtxTt4_63.029_68.628', 'multi_source': '1KdG964N84w_60_65'}
@@ -25,7 +25,7 @@ TEMPORAL_DEFAULTS = {'transient': 'PsqjkpjJ0K0_00021000_00038602',
                      'multi_source': '1xWqVxZNf1Q_115.27'}
 
 SPATIAL_DEFAULTS = {'multi_source': '000431', 'single_static': 'yhFN_xVmNsI_525__pov0',
-                    'single_moving': 'JUN314mwb90_117__move1'}
+                    'single_moving': 'JUN314mwb90_117__move1', 'depth_loudness': 'magallanes0308_04_22'}
 
 # Each channel is drawn separately, but one native audio element plays the full file.
 SPATIAL_JS = """
@@ -80,7 +80,13 @@ if (root) {
         :`Live GT: ${region(gt?.[1])} · Audio: ${region(energy?.[1])}${energy&&(energy[1]<0||energy[1]>1)?' (off-screen)':''}`;
     });
     const current=root.querySelector('[data-spatial-current]');
-    if(current&&trace.metric!=='spatial_multi'&&trace.sources.length){
+    if(current&&trace.metric==='spatial_depth'){
+      const mid=i=>(i+Math.min(i+1,trace.duration))/2;
+      const step=(trace.transitions||[]).find(s=>t>=mid(s.start)&&t<mid(s.end));
+      current.textContent=step
+        ? `Windows ${step.start}–${step.start+1} → ${step.end}–${step.end+1} s · ${step.aligned?'Aligned':'Mismatch'}${step.end-step.start>1?' · Across missing depth':''}${trace.semantic===false?' · Semantic miss':''}`
+        : 'No scored transition at this time';
+    }else if(current&&trace.metric!=='spatial_multi'&&trace.sources.length){
       const w=active(trace.sources[0].windows,t);
       if(w){
         const same=w.visual_lcr!=null&&w.audio_lcr!=null&&w.visual_lcr===w.audio_lcr;
@@ -280,6 +286,7 @@ class SampleDemo:
         self.spatial = dimension == 'spatial'
         self.annotated = self.temporal or self.spatial
         self.metric = METRIC_NAMES[dimension][task]
+        self.depth = self.metric == 'spatial_depth'
         self.data_root = Path(data_root).resolve()
         self.cache_dir = Path(cache_dir).resolve()
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -291,7 +298,7 @@ class SampleDemo:
         # UI-only edits do not invalidate model predictions.
         self.version = {name: digest(ROOT / name) for name in
                         ('v2sa/models.py', 'v2sa/inference.py', 'v2sa/metrics.py', 'v2sa/io.py',
-                         'v2sa/sync.py', 'v2sa/video.py', 'v2sa/assets/taxonomy.json', 'v2sa/assets/soundscape-prompt.txt') + (('v2sa/spatial.py',) if self.spatial else ())}
+                         'v2sa/sync.py', 'v2sa/video.py', 'v2sa/assets/taxonomy.json', 'v2sa/assets/soundscape-prompt.txt') + (('v2sa/depth.py',) if self.depth else ('v2sa/spatial.py',) if self.spatial else ())}
         with (self.data_root / 'metadata' / f'{task}.tsv').open(newline='') as handle:
             rows = list(csv.DictReader(handle, delimiter='\t', quoting=csv.QUOTE_NONE))
         sample = sample or (TEMPORAL_DEFAULTS.get(task) if self.temporal else SPATIAL_DEFAULTS.get(task) if self.spatial else DEFAULTS.get(task))
@@ -336,6 +343,8 @@ class SampleDemo:
                     'config': self.config, 'seed': seed, 'code': self.version, 'masks': self.mask_identity}
         if self.spatial:
             identity['geometry'] = {key: self.record[key] for key in ('fov_deg', 'visual_lcr') if key in self.record}
+        if self.depth:
+            identity['depth_m'] = self.record['sources'][0]['depth_m']
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         directory = self.cache_dir / key
         saved = directory / 'result.json'
@@ -368,7 +377,7 @@ class SampleDemo:
 
 def prediction_table(predictions, accepted, top_k=5):
     rows = []
-    for rank, label in enumerate(predictions[:5], 1):
+    for rank, label in enumerate(predictions[:max(5, top_k)], 1):
         match = label in accepted and rank <= top_k
         name = html.escape(label)
         shade = 'background:var(--background-fill-secondary)' if top_k == 3 and rank <= 3 else ''
@@ -596,10 +605,102 @@ def spatial_view(observation, result=None, trace=None):
     parts.append('</details></section>')
     return ''.join(parts)
 
+def depth_view(observation, result=None):
+    """The scored one-second values share the video's playback clock."""
+    import av
+    import soundfile as sf
+    source = observation['sources'][0]
+    with av.open(observation['video']) as container:
+        stream = container.streams.video[0]
+        video_duration = float(stream.duration * stream.time_base) if stream.duration else container.duration / 1e6
+    duration = min(sf.info(observation['audio']).duration, video_duration)
+    windows = source.get('depth_windows', [{'index': i, 'depth_m': d, 'rms': None} for i, d in enumerate(source['depth_m'])])
+    steps = result['transitions'] if result else []
+    trace = {'duration': duration, 'metric': 'spatial_depth', 'semantic': bool(result['sources'][0]['semantic']) if result else None,
+             'transitions': steps, 'sources': [{'label': source['label'], 'frames': [], 'energy': [],
+                 'windows': [{'start': w['index'], 'end': min(w['index'] + 1, duration)} for w in windows if w['index'] < duration]}]}
+    payload = html.escape(json.dumps(trace, allow_nan=False), quote=True)
+    media_url = lambda path: html.escape('/gradio_api/file=' + quote(str(Path(path).resolve()), safe='/'), quote=True)
+    parts = [f'<style>{SPATIAL_CSS}</style><section class="vsp" data-spatial-view data-trace="{payload}">']
+    if result:
+        scored = result['sources'][0]
+        parts.append(f'<header class="vsp-score"><strong>Score {result["score"]:.3f}</strong>'
+                     f'<span>{scored["aligned"]}/{scored["transitions"]} depth–loudness transitions aligned · '
+                     f'Top-10 semantics: {"match" if scored["semantic"] else "miss"}</span></header>')
+    else:
+        parts.append('<div class="vsp-note">Preview · evaluate the original audio’s loudness.</div>')
+    parts.append('<div class="vsp-layout"><div class="vsp-visual">')
+    parts.append(f'<div class="vsp-video"><video muted playsinline preload="metadata" aria-label="Original video, muted" src="{media_url(observation["video"])}"></video><div class="vsp-overlay" data-spatial-overlay></div></div>')
+    parts.append('<div class="vsp-note">Source depth and original-audio loudness · one-second windows</div>')
+    parts.append('<svg data-position-timeline viewBox="0 0 800 300" style="width:100%;cursor:crosshair" role="img" aria-label="Source depth and RMS loudness over time">'
+                 '<rect data-active-window x="80" y="10" width="0" height="265" fill="#94a3b8" opacity=".1"/>')
+    x = lambda t: 80 + 690 * t / max(.001, duration)
+    midpoint = lambda index: (index + min(index + 1, duration)) / 2
+    depths = [w['depth_m'] for w in windows if w['depth_m'] is not None]
+    lo, hi = min(depths), max(depths)
+    span = max(hi-lo, max(hi*.01, .01))
+    rms = [w['rms'] for w in windows if w['rms'] is not None]
+    peak = max(rms, default=0)
+    for w in windows:
+        if w['depth_m'] is None:
+            parts.append(f'<rect x="{x(w["index"]):.2f}" y="20" width="{690/duration:.2f}" height="220" fill="#94a3b8" opacity=".15"/>')
+    for top, color, title, ticks in [(25, '#249177', 'Depth (m) · closer ↑', [(lo, 0), (hi, 1)]),
+                                      (145, '#277da8', 'Original audio RMS (dB relative to peak)', [(0, 0), (-60, 1)])]:
+        parts.append(f'<text x="80" y="{top-10}" fill="{color}" font-size="13">{title}</text>')
+        for label, fraction in ticks:
+            y = top + 85*fraction
+            parts.append(f'<path d="M80,{y}H770" stroke="#94a3b8" opacity=".25"/><text x="70" y="{y+4}" text-anchor="end" fill="currentColor" font-size="11">{label:.1f}</text>')
+        previous = None
+        for w in windows:
+            value = w['depth_m'] if top == 25 else w['rms']
+            if value is None:
+                previous = None
+                continue
+            fraction = (value-lo)/span if top == 25 else min(60, max(0, -20*math.log10(max(value/peak if peak > 0 else 0, 1e-3))))/60
+            px, py = x(midpoint(w['index'])), top+85*fraction
+            if previous:
+                parts.append(f'<path d="M{previous[0]:.2f},{previous[1]:.2f}L{px:.2f},{py:.2f}" stroke="{color}" stroke-width="2.5" fill="none"/>')
+            parts.append(f'<circle cx="{px:.2f}" cy="{py:.2f}" r="3" fill="{color}"/>')
+            previous = (px, py)
+    for step in steps:
+        left, right = x(midpoint(step['start'])), x(midpoint(step['end']))
+        color = '#32845a' if step['aligned'] else '#b34a4a'
+        dash = 'stroke-dasharray="4,3"' if step['end']-step['start'] > 1 else ''
+        parts.append(f'<path d="M{left:.2f},255H{right:.2f}" stroke="{color}" stroke-width="5" {dash}/>'
+                     f'<text x="{(left+right)/2:.2f}" y="248" text-anchor="middle" font-size="12" fill="{color}">{"✓" if step["aligned"] else "×"}</text>')
+    for i in range(math.ceil(duration)+1):
+        if i <= duration:
+            parts.append(f'<text x="{x(i):.2f}" y="289" text-anchor="middle" font-size="11" fill="currentColor">{i}s</text>')
+    parts.append('<line data-position-cursor x1="80" x2="80" y1="15" y2="270" stroke="currentColor" stroke-width="1.5"/></svg><div class="vsp-note" data-spatial-current></div>')
+    parts.append('</div><div class="vsp-audio"><strong>Original audio</strong>')
+    parts.append('<div class="vsp-note">All channels play together · video muted</div>')
+    parts.append(f'<div class="vsp-waveform" data-audio-track="0">{audio_view(observation["audio"], compact=True)}</div>')
+    parts.extend(['<div class="vsp-controls"><button type="button" data-spatial-play aria-pressed="false">Play</button>',
+        f'<input data-spatial-seek aria-label="Playback time" type="range" min="0" max="{duration}" step="0.01" value="0">',
+        f'<output data-spatial-time>0.0 / {duration:.1f} s</output>',
+        '<label class="vsp-volume">Volume<input data-spatial-volume aria-label="Audio volume" type="range" min="0" max="1" step="0.05" value="1"></label>',
+        '<button type="button" data-spatial-fullscreen aria-label="Fullscreen video">⛶</button></div>',
+        '<p class="vsp-note">Closer + louder, or farther + quieter, earns credit. The expected sound must also appear in PE-AV’s top 10.</p></div></div>'])
+    if result:
+        parts.append('<details><summary>How the score is computed</summary><p>Depth is the median masked Depth Pro estimate per second. RMS uses the original input audio, averaged across channels. '
+                     'Opposite changes earn credit; ties earn zero. Missing depth is shaded and omitted before differences, as in the original evaluator. Dashed transitions span missing windows. '
+                     'The plot uses dB relative to peak for readability; scoring uses linear RMS. Final partial windows are retained.</p>'
+                     '<table style="width:100%;text-align:left"><tr><th>Windows (s)</th><th>Source</th><th>RMS</th><th>Aligned</th></tr>')
+        for step in steps:
+            direction = 'Closer' if step['depth_delta'] < 0 else 'Farther' if step['depth_delta'] > 0 else 'Unchanged'
+            loudness = 'Louder' if step['rms_delta'] > 0 else 'Quieter' if step['rms_delta'] < 0 else 'Unchanged'
+            parts.append(f'<tr><td>{step["start"]}–{step["start"]+1} → {step["end"]}–{step["end"]+1}</td><td>{direction}</td><td>{loudness}</td><td>{"Yes" if step["aligned"] else "No"}</td></tr>')
+        parts.append('</table><p>Across clips, the joint score is weighted by transition count; the conditional depth score averages semantically matched clips equally.</p></details>')
+    return ''.join(parts) + '</section>'
+
+
 def run_sample(engine, video, audio, labels, seed=None):
     data, cached = engine.evaluate(video, audio, labels, seed=seed)
     result = data['result']
-    if engine.spatial:
+    if engine.depth:
+        source = result['sources'][0]
+        detail = f'**{source["aligned"]}/{source["transitions"]} transitions aligned** · Top-10 semantics: **{"match" if source["semantic"] else "miss"}**.'
+    elif engine.spatial:
         data['_demo_cache'] = str(engine.cache_dir / data['cache_key'])
         data['spatial_timeline'] = cached_spatial_timeline(data)
         if engine.task == 'multi_source':
@@ -631,19 +732,19 @@ def build_spatial_tab(engine, gr):
         def show_result(data, chosen_audio):
             if data:
                 obs = data['observation']
-                gr.HTML(spatial_view(obs, data['result'], data['spatial_timeline']), js_on_load=SPATIAL_JS)
+                gr.HTML(depth_view(obs, data['result']) if engine.depth else spatial_view(obs, data['result'], data['spatial_timeline']), js_on_load=SPATIAL_JS)
                 with gr.Accordion('Semantic predictions', open=False):
                     for source, result in zip(obs['sources'], data['result']['sources']):
                         gr.Markdown(f'**{html.escape(source["label"])} · {"Match" if result["semantic"] else "Miss"}**')
                         accepted = set(engine.taxonomy['equivalents'].get(source['label'], [])) | {source['label']}
-                        gr.HTML(prediction_table(source['pred_classes'], accepted))
+                        gr.HTML(prediction_table(source['pred_classes'], accepted, 10 if engine.depth else 5))
             else:
                 preview = dict(engine.record, video=str(engine.video), audio=chosen_audio)
-                gr.HTML(spatial_view(preview), js_on_load=SPATIAL_JS)
+                gr.HTML(depth_view(preview) if engine.depth else spatial_view(preview), js_on_load=SPATIAL_JS)
 
         with gr.Accordion('Evaluate another audio', open=False):
             labels = gr.Textbox(value=', '.join(engine.labels), label='Expected sources (sem_class)', interactive=False,
-                                info='The video and source annotations stay fixed. Replace only its stereo audio.')
+                                info='The video and source annotations stay fixed. Replace only its audio; channels are averaged for depth scoring.' if engine.depth else 'The video and source annotations stay fixed. Replace only its stereo audio.')
             upload = gr.UploadButton('Replace audio', file_types=['audio'], type='filepath')
             seed = gr.Number(value=engine.seed, label='Seed', precision=0, minimum=0, maximum=2**32-1)
             with gr.Row():
@@ -792,7 +893,7 @@ def main():
     os.environ['GRADIO_TEMP_DIR'] = str(args.cache_dir.resolve() / 'uploads')
     base = args.data_root.parent if args.data_root.name in PAGES else args.data_root
     engines = {group: {task: SampleDemo(base / group, args.model_config, args.cache_dir, seed=args.seed,
-                                      task=task, dimension=group) for task in tasks}
+                                      task=task, dimension=group) for task in tasks if (base / group / 'metadata' / f'{task}.tsv').is_file()}
                for group, tasks in PAGES.items() if (base / group / 'metadata').is_dir() and (args.dimension is None or group == args.dimension)}
     if not engines:
         raise ValueError('No supported dimension metadata found under --data-root.')

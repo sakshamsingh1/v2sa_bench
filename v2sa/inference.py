@@ -50,7 +50,7 @@ def infer(records, output, config, seed):
         audio, rate = sf.read(record['audio'], always_2d=True)
         if audio.shape[1] not in (1, 2) or not len(audio) or not np.isfinite(audio).all():
             raise ValueError(f'Empty/non-finite audio: {record["audio"]}')
-        if record['metric'].startswith('spatial_') and audio.shape[1] != 2:
+        if record['metric'].startswith('spatial_') and record['metric'] != 'spatial_depth' and audio.shape[1] != 2:
             raise ValueError('Spatial evaluation requires exactly two audio channels.')
         record['audio_format'] = 'mono' if audio.shape[1] == 1 else f'{audio.shape[1]}ch'
         mono_path = directory / 'mixture-mono.wav'
@@ -62,12 +62,15 @@ def infer(records, output, config, seed):
         record['provenance'] = {'model_config': config, 'seed': seed, 'observations': 'Fresh model inference'}
         if record['metric'] == 'spatial_multi':
             record['provenance']['spatial_extraction'] = {'precision': 'fp32', 'channels': 'independent', 'seed': 'base seed + canonical source offset'}
+        if record['metric'] == 'spatial_depth':
+            record['provenance']['depth_audio'] = {'input': 'original audio', 'channel_reduction': 'mean',
+                'window_seconds': 1, 'visual_reference': 'released one-second Depth Pro targets'}
         for field in ('scene_predictions', 'scene_reason', 'scene_seed', 'scene_attempts'):
             record.pop(field, None)
         for index, source in enumerate(record['sources']):
-            for field in ('pred_classes', 'source_audio', 'desync_s', 'desync_windows', 'masked_video', 'spatial_windows', 'visual_x', 'audio_x'):
+            for field in ('pred_classes', 'source_audio', 'source_seed', 'desync_s', 'desync_windows', 'masked_video', 'spatial_windows', 'visual_x', 'audio_x', 'depth_windows'):
                 source.pop(field, None)
-            if record['metric'] == 'semantic_multi' or record['metric'] == 'spatial_multi' or record['metric'].startswith('temporal_'):
+            if record['metric'] in {'semantic_multi', 'spatial_multi'} or record['metric'].startswith('temporal_'):
                 item = {'audio': str(mono_path), 'label': source['label'],
                         'output_audio': str(directory / f'source-{index}.wav')}
                 if record['metric'].startswith('temporal_'):
@@ -78,12 +81,13 @@ def infer(records, output, config, seed):
                     item.update(independent_channels=True, precision='fp32', seed_offset=source['seed_offset'])
                 separation.append(item)
                 sources.append(source)
-    for source, prediction in zip(sources, run_model('separate', separation, config, output, seed)):
-        source.update(prediction)
+    if separation:
+        for source, prediction in zip(sources, run_model('separate', separation, config, output, seed)):
+            source.update(prediction)
     items, sources = [], []
     for record in records:
         for source in record['sources']:
-            single = record['metric'] in {'semantic_single', 'temporal_sustained', 'temporal_transient', 'spatial_static', 'spatial_moving'}
+            single = record['metric'] in {'semantic_single', 'temporal_sustained', 'temporal_transient', 'spatial_static', 'spatial_moving', 'spatial_depth'}
             items.append({'audio': paths[id(record)] if single else source['source_audio']})
             sources.append(source)
     for source, prediction in zip(sources, run_model('semantic', items, config, output, seed)):
@@ -107,7 +111,10 @@ def infer(records, output, config, seed):
         source.update(prediction)
     from .spatial import observe
     for record in records:
-        if record['metric'].startswith('spatial_'):
+        if record['metric'] == 'spatial_depth':
+            from .depth import observe as observe_depth
+            observe_depth(record)
+        elif record['metric'].startswith('spatial_'):
             observe(record)
     # The final observations contain these responses; keep only stage logs/audio.
     for pattern in ('*-request.json', '*-response.json'):

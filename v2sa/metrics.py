@@ -5,7 +5,8 @@ import math
 METRICS = {'semantic_single': 'single_source', 'semantic_multi': 'multi_source', 'soundscape': 'soundscape'}
 METRICS.update(temporal_sustained='sustained', temporal_transient='transient', temporal_multi='multi_source')
 METRICS.update(spatial_static='single_static', spatial_moving='single_moving', spatial_multi='multi_source')
-THRESHOLDS = {'semantic_top_k': 5, 'soundscape_top_k': 3, 'temporal_seconds': .7, 'spatial_left_end': .45, 'spatial_center_end': .55}
+METRICS['spatial_depth'] = 'depth_loudness'
+THRESHOLDS = {'semantic_top_k': 5, 'depth_semantic_top_k': 10, 'soundscape_top_k': 3, 'temporal_seconds': .7, 'spatial_left_end': .45, 'spatial_center_end': .55}
 
 
 def dimension(metric):
@@ -29,11 +30,12 @@ def score(record, equivalents):
         raise ValueError('Expected one source for single-source, at least two for multi-source')
     for source in sources:
         predictions = source['pred_classes']
-        if not isinstance(predictions, list) or len(predictions) < 5 or len(set(predictions)) != len(predictions):
-            raise ValueError('Expected at least five distinct ranked semantic predictions')
+        top_k = THRESHOLDS['depth_semantic_top_k'] if metric == 'spatial_depth' else THRESHOLDS['semantic_top_k']
+        if not isinstance(predictions, list) or len(predictions) < top_k or len(set(predictions)) != len(predictions):
+            raise ValueError(f'Expected at least {top_k} distinct ranked semantic predictions')
         label = source['label']
         accepted = set(equivalents.get(label, [])) | {label}
-        hit = int(bool(accepted.intersection(predictions[:5])))
+        hit = int(bool(accepted.intersection(predictions[:top_k])))
         item = {'source_id': source['id'], 'label': label, 'semantic': hit}
         if metric.startswith('temporal_'):
             offset = source.get('desync_s')
@@ -45,7 +47,13 @@ def score(record, equivalents):
                 raise ValueError('Missing DeSync for a semantically present source')
             item['score'] = float(hit and item.get('synchronized', 0))
         if metric.startswith('spatial_'):
-            if metric == 'spatial_multi':
+            if metric == 'spatial_depth':
+                from .depth import transitions
+                steps = transitions(source['depth_windows'])
+                hits = sum(step['aligned'] for step in steps)
+                item.update(transitions=len(steps), aligned=hits, depth=hits / len(steps), score=hit * hits / len(steps))
+                result['transitions'] = steps
+            elif metric == 'spatial_multi':
                 for field in ('visual_x', 'audio_x'):
                     value = source[field]
                     if not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -80,7 +88,16 @@ def summarize(results):
             pairs = [p for c in clips for p in c.get('pairs', [])]
             value = statistics.fmean(p['score'] for p in pairs) if pairs else statistics.fmean(row['score'] for row in clips)
             row = {'metric': metric, 'clips': len(clips), 'score': value, 'percent': value * 100}
-            if metric.startswith('spatial_'):
+            if metric == 'spatial_depth':
+                items = [c['sources'][0] for c in clips]
+                total = sum(s['transitions'] for s in items)
+                value = sum(s['semantic'] * s['aligned'] for s in items) / total
+                detected = [s for s in items if s['semantic']]
+                row.update(score=value, percent=100 * value, transitions=total,
+                           semantic_percent=100 * statistics.fmean(s['semantic'] for s in items),
+                           depth_percent=100 * sum(s['aligned'] for s in items) / total,
+                           conditional_depth_percent=100 * statistics.fmean(s['depth'] for s in detected) if detected else None)
+            elif metric.startswith('spatial_'):
                 items = pairs if pairs else [s for c in clips for s in c['sources']]
                 valid = [s for s in items if s['semantic']]
                 row['semantic_percent'] = 100 * statistics.fmean(s['semantic'] for s in items)

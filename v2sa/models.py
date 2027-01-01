@@ -113,6 +113,8 @@ def load_task(task, config, taxonomy, seed=1234):
                 raise FloatingPointError('Non-finite extracted audio')
             torchaudio.save(item['output_audio'], separated, processor.audio_sampling_rate)
             prediction = {'source_audio': item['output_audio']}
+            if 'seed_key' in item:
+                prediction['source_seed'] = source_seed
             if item.get('independent_channels'):
                 prediction.update(source_seed=(seed + item['seed_offset']) % 2**32, separation_precision='fp16' if fp16 else 'fp32')
             return prediction
@@ -178,7 +180,8 @@ def main():
     request = json.loads(args.input.read_text())
     seed_everything(request['seed'])
     taxonomy = json.loads((Path(__file__).parent / 'assets/taxonomy.json').read_text())
-    predict = load_task(args.task, request['config'], taxonomy, seed=request['seed'])
+    settings = dict(request['config'])
+    predict = load_task(args.task, settings, taxonomy, seed=request['seed'])
     results = []
     for index, item in enumerate(request['items'], 1):
         print(f'{args.task}: {index}/{len(request["items"])}', flush=True)

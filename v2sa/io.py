@@ -1,6 +1,7 @@
 """Read the released TSV metadata and save evaluation results."""
 import csv
 import json
+import math
 from pathlib import Path
 
 from .metrics import METRICS, dimension
@@ -57,7 +58,7 @@ def read_records(data_root, metrics, pred_dir=None, sample=None):
                 if (not multi and len(labels) != 1) or (multi and len(labels) < 2):
                     raise ValueError(f'Wrong source count for {metric}/{vid}')
                 record['sources'] = [{'id': str(i), 'label': label} for i, label in enumerate(labels)]
-                if metric.startswith(('temporal_', 'spatial_')):
+                if metric.startswith(('temporal_', 'spatial_')) and metric != 'spatial_depth':
                     names = json.loads(row['mask_class']) if multi else [None]
                     if len(names) != len(labels) or len(names) != len(set(names)):
                         raise ValueError(f'Invalid mask_class mapping for {vid}')
@@ -79,6 +80,12 @@ def read_records(data_root, metrics, pred_dir=None, sample=None):
                     record['visual_lcr'] = row['visual_lcr']
                     if record['visual_lcr'] not in {'L', 'C', 'R'}:
                         raise ValueError(f'Invalid visual_lcr for {vid}')
+            if metric == 'spatial_depth':
+                depths = json.loads(row['depth_m'])
+                if (not isinstance(depths, list) or sum(x is not None for x in depths) < 2 or
+                        any(x is not None and (type(x) not in (int, float) or not math.isfinite(x) or x <= 0) for x in depths)):
+                    raise ValueError(f'Invalid depth_m for {vid}')
+                record['sources'][0]['depth_m'] = depths
             records.append(record)
     if missing := selected - {row['vid'] for row in records}:
         raise ValueError(f'Sample IDs absent from selected tasks: {sorted(missing)}')
