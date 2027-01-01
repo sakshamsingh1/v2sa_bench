@@ -1,4 +1,4 @@
-"""Fresh semantic, temporal, and spatial observations using isolated model environments."""
+"""Fresh observations using isolated model environments."""
 import hashlib
 import json
 import os
@@ -68,7 +68,7 @@ def infer(records, output, config, seed):
         for field in ('scene_predictions', 'scene_reason', 'scene_seed', 'scene_attempts'):
             record.pop(field, None)
         for index, source in enumerate(record['sources']):
-            for field in ('pred_classes', 'source_audio', 'source_seed', 'desync_s', 'desync_windows', 'masked_video', 'spatial_windows', 'visual_x', 'audio_x', 'depth_windows'):
+            for field in ('pred_classes', 'source_audio', 'source_seed', 'desync_s', 'desync_windows', 'masked_video', 'spatial_windows', 'visual_x', 'audio_x', 'depth_windows', 'rt60_s'):
                 source.pop(field, None)
             if record['metric'] in {'semantic_multi', 'spatial_multi'} or record['metric'].startswith('temporal_'):
                 item = {'audio': str(mono_path), 'label': source['label'],
@@ -87,11 +87,16 @@ def infer(records, output, config, seed):
     items, sources = [], []
     for record in records:
         for source in record['sources']:
-            single = record['metric'] in {'semantic_single', 'temporal_sustained', 'temporal_transient', 'spatial_static', 'spatial_moving', 'spatial_depth'}
+            single = record['metric'] in {'semantic_single', 'temporal_sustained', 'temporal_transient', 'spatial_static', 'spatial_moving', 'spatial_depth', 'acoustics_reverb'}
             items.append({'audio': paths[id(record)] if single else source['source_audio']})
             sources.append(source)
     for source, prediction in zip(sources, run_model('semantic', items, config, output, seed)):
         source.update(prediction)
+    reverb = [record for record in records if record['metric'] == 'acoustics_reverb']
+    for record, prediction in zip(reverb, run_model('reverb', [{'audio': r['audio']} for r in reverb], config, output, seed)):
+        record['sources'][0].update(prediction)
+        record['provenance']['reverb_audio'] = {'input': 'original audio', 'channel_reduction': 'mean',
+            'sample_rate': 16000, 'normalization': 'peak before truncation', 'max_seconds': 20}
     scenes = [record for record in records if record['metric'] == 'soundscape']
     items = [{'vid': record['vid'], 'audio': paths[id(record)]} for record in scenes]
     for record, prediction in zip(scenes, run_model('soundscape', items, config, output, seed)):

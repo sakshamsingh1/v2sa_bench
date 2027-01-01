@@ -120,6 +120,10 @@ def load_task(task, config, taxonomy, seed=1234):
             return prediction
         return separate
 
+    if task == 'reverb':
+        from .reverb import ReverberationEstimator
+        return ReverberationEstimator(config, device)
+
     if task == 'temporal':
         from .sync import Synchronizer
         from .video import masked_video
@@ -173,7 +177,7 @@ def load_task(task, config, taxonomy, seed=1234):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--task', choices=['semantic', 'separate', 'soundscape', 'temporal'], required=True)
+    parser.add_argument('--task', choices=['semantic', 'separate', 'soundscape', 'temporal', 'reverb'], required=True)
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()

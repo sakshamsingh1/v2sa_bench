@@ -1,4 +1,4 @@
-"""Semantic, temporal, and spatial scoring."""
+"""Semantic, temporal, spatial, and acoustic scoring."""
 import statistics
 import math
 
@@ -6,17 +6,24 @@ METRICS = {'semantic_single': 'single_source', 'semantic_multi': 'multi_source',
 METRICS.update(temporal_sustained='sustained', temporal_transient='transient', temporal_multi='multi_source')
 METRICS.update(spatial_static='single_static', spatial_moving='single_moving', spatial_multi='multi_source')
 METRICS['spatial_depth'] = 'depth_loudness'
-THRESHOLDS = {'semantic_top_k': 5, 'depth_semantic_top_k': 10, 'soundscape_top_k': 3, 'temporal_seconds': .7, 'spatial_left_end': .45, 'spatial_center_end': .55}
+METRICS['acoustics_reverb'] = 'reverberation'
+THRESHOLDS = {'semantic_top_k': 5, 'depth_semantic_top_k': 10, 'soundscape_top_k': 3, 'temporal_seconds': .7, 'spatial_left_end': .45, 'spatial_center_end': .55, 'reverb_dry_seconds': .3, 'reverb_high_seconds': .5}
 
 
 def dimension(metric):
-    return metric.split('_', 1)[0] if metric.startswith(('temporal_', 'spatial_')) else 'semantics'
+    return metric.split('_', 1)[0] if metric.startswith(('temporal_', 'spatial_', 'acoustics_')) else 'semantics'
+
+
+def reverb_class(rt60):
+    if type(rt60) not in (int, float) or not math.isfinite(rt60) or rt60 < 0:
+        raise ValueError('RT60 must be finite and nonnegative.')
+    return 'dry' if rt60 < THRESHOLDS['reverb_dry_seconds'] else 'high' if rt60 > THRESHOLDS['reverb_high_seconds'] else 'uncertain'
 
 
 def score(record, equivalents):
     metric = record['metric']
     if metric not in METRICS:
-        raise ValueError(f'Unknown semantic metric: {metric}')
+        raise ValueError(f'Unknown metric: {metric}')
     result = {'vid': record['vid'], 'metric': metric, 'sources': []}
     if metric == 'soundscape':
         predictions = record['scene_predictions']
@@ -37,6 +44,14 @@ def score(record, equivalents):
         accepted = set(equivalents.get(label, [])) | {label}
         hit = int(bool(accepted.intersection(predictions[:top_k])))
         item = {'source_id': source['id'], 'label': label, 'semantic': hit}
+        if metric == 'acoustics_reverb':
+            target = record['reverb_class']
+            if target not in {'dry', 'high'}:
+                raise ValueError('Expected reverb_class dry or high.')
+            predicted = reverb_class(source['rt60_s'])
+            matched = int(predicted == target)
+            item.update(rt60_s=source['rt60_s'], reverb_class=target, predicted_reverb=predicted,
+                        reverb=matched, score=float(hit * matched))
         if metric.startswith('temporal_'):
             offset = source.get('desync_s')
             if offset is not None:
@@ -105,6 +120,12 @@ def summarize(results):
                 row['conditional_spatial_percent'] = 100 * statistics.fmean(s['spatial'] for s in valid) if valid else None
                 if pairs:
                     row['pairs'] = len(pairs)
+            if metric == 'acoustics_reverb':
+                items = [c['sources'][0] for c in clips]
+                detected = [s for s in items if s['semantic']]
+                row.update(semantic_percent=100 * statistics.fmean(s['semantic'] for s in items),
+                           reverb_percent=100 * statistics.fmean(s['reverb'] for s in items),
+                           conditional_reverb_percent=100 * statistics.fmean(s['reverb'] for s in detected) if detected else None)
             if metric.startswith('temporal_'):
                 row['semantic_percent'] = 100 * statistics.fmean(statistics.fmean(s['semantic'] for s in c['sources']) for c in clips)
                 # Each semantically detected video contributes equally to this diagnostic.

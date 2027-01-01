@@ -13,10 +13,12 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parent
 TASKS = {'single_source': 'Single-source', 'multi_source': 'Multi-source', 'soundscape': 'Soundscape'}
 PAGES = {'semantics': TASKS, 'temporal': {'multi_source': 'Multi-source', 'sustained': 'Sustained', 'transient': 'Transient'},
-         'spatial': {'single_moving': 'Moving', 'single_static': 'Static', 'multi_source': 'Multi-source', 'depth_loudness': 'Depth–loudness'}}
+         'spatial': {'single_moving': 'Moving', 'single_static': 'Static', 'multi_source': 'Multi-source', 'depth_loudness': 'Depth–loudness'},
+         'acoustics': {'reverberation': 'Reverberation'}}
 METRIC_NAMES = {'semantics': {'single_source': 'semantic_single', 'multi_source': 'semantic_multi', 'soundscape': 'soundscape'},
                 'temporal': {'sustained': 'temporal_sustained', 'transient': 'temporal_transient', 'multi_source': 'temporal_multi'},
-                'spatial': {'single_static': 'spatial_static', 'single_moving': 'spatial_moving', 'multi_source': 'spatial_multi', 'depth_loudness': 'spatial_depth'}}
+                'spatial': {'single_static': 'spatial_static', 'single_moving': 'spatial_moving', 'multi_source': 'spatial_multi', 'depth_loudness': 'spatial_depth'},
+                'acoustics': {'reverberation': 'acoustics_reverb'}}
 SCENES = ['airport', 'bus', 'metro', 'metro_station', 'park', 'public_square',
           'shopping_mall', 'street_pedestrian', 'street_traffic', 'tram']
 DEFAULTS = {'single_source': '4Vq6WDtxTt4_63.029_68.628', 'multi_source': '1KdG964N84w_60_65'}
@@ -26,6 +28,7 @@ TEMPORAL_DEFAULTS = {'transient': 'PsqjkpjJ0K0_00021000_00038602',
 
 SPATIAL_DEFAULTS = {'multi_source': '000431', 'single_static': 'yhFN_xVmNsI_525__pov0',
                     'single_moving': 'JUN314mwb90_117__move1', 'depth_loudness': 'magallanes0308_04_22'}
+REVERB_DEFAULTS = {'High reverberation': 'U7ZSfYDZoCo_153.987_158.892', 'Dry speech': 'pnYCfxGljcU_296.760_300.000'}
 
 # Each channel is drawn separately, but one native audio element plays the full file.
 SPATIAL_JS = """
@@ -284,7 +287,8 @@ class SampleDemo:
         self.dimension = dimension
         self.temporal = dimension == 'temporal'
         self.spatial = dimension == 'spatial'
-        self.annotated = self.temporal or self.spatial
+        self.acoustics = dimension == 'acoustics'
+        self.annotated = self.temporal or self.spatial or self.acoustics
         self.metric = METRIC_NAMES[dimension][task]
         self.depth = self.metric == 'spatial_depth'
         self.data_root = Path(data_root).resolve()
@@ -293,15 +297,15 @@ class SampleDemo:
         self.seed = seed
         self.taxonomy = json.loads((ROOT / 'v2sa/assets/taxonomy.json').read_text())
         settings = json.loads(Path(model_config).read_text()) if model_config else {}
-        needed = (['semantic', 'separate'] if task == 'multi_source' else ['semantic']) if self.spatial else ['semantic', 'separate', 'temporal'] if self.temporal else ['soundscape'] if task == 'soundscape' else ['semantic', 'separate'] if task == 'multi_source' else ['semantic']
+        needed = ['semantic', 'reverb'] if self.acoustics else (['semantic', 'separate'] if task == 'multi_source' else ['semantic']) if self.spatial else ['semantic', 'separate', 'temporal'] if self.temporal else ['soundscape'] if task == 'soundscape' else ['semantic', 'separate'] if task == 'multi_source' else ['semantic']
         self.config = {key: settings[key] for key in needed if key in settings}
         # UI-only edits do not invalidate model predictions.
         self.version = {name: digest(ROOT / name) for name in
                         ('v2sa/models.py', 'v2sa/inference.py', 'v2sa/metrics.py', 'v2sa/io.py',
-                         'v2sa/sync.py', 'v2sa/video.py', 'v2sa/assets/taxonomy.json', 'v2sa/assets/soundscape-prompt.txt') + (('v2sa/depth.py',) if self.depth else ('v2sa/spatial.py',) if self.spatial else ())}
+                         'v2sa/sync.py', 'v2sa/video.py', 'v2sa/assets/taxonomy.json', 'v2sa/assets/soundscape-prompt.txt') + (('v2sa/reverb.py',) if self.acoustics else ('v2sa/depth.py',) if self.depth else ('v2sa/spatial.py',) if self.spatial else ())}
         with (self.data_root / 'metadata' / f'{task}.tsv').open(newline='') as handle:
             rows = list(csv.DictReader(handle, delimiter='\t', quoting=csv.QUOTE_NONE))
-        sample = sample or (TEMPORAL_DEFAULTS.get(task) if self.temporal else SPATIAL_DEFAULTS.get(task) if self.spatial else DEFAULTS.get(task))
+        sample = sample or (next(iter(REVERB_DEFAULTS.values())) if self.acoustics else TEMPORAL_DEFAULTS.get(task) if self.temporal else SPATIAL_DEFAULTS.get(task) if self.spatial else DEFAULTS.get(task))
         found = [row for row in rows if row['vid'] == sample] if sample else ([row for row in rows if row['scene'] == 'metro_station'][:1] if task == 'soundscape' else rows[:1])
         if len(found) != 1:
             raise ValueError(f'Expected one selected {task} entry for {sample}.')
@@ -345,6 +349,8 @@ class SampleDemo:
             identity['geometry'] = {key: self.record[key] for key in ('fov_deg', 'visual_lcr') if key in self.record}
         if self.depth:
             identity['depth_m'] = self.record['sources'][0]['depth_m']
+        if self.acoustics:
+            identity['reverb_class'] = self.record['reverb_class']
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         directory = self.cache_dir / key
         saved = directory / 'result.json'
@@ -360,6 +366,8 @@ class SampleDemo:
             record['sources'] = copy.deepcopy(self.record['sources'])
         if self.spatial:
             record.update({key: self.record[key] for key in ('fov_deg', 'visual_lcr') if key in self.record})
+        if self.acoustics:
+            record['reverb_class'] = self.record['reverb_class']
         if self.task == 'soundscape':
             record['scene'] = labels[0]
         observations = [copy.deepcopy(record)]
@@ -694,10 +702,60 @@ def depth_view(observation, result=None):
     return ''.join(parts) + '</section>'
 
 
+def reverb_view(observation, result=None):
+    """A clip-level RT60 estimate, with synchronized original media."""
+    import av
+    import soundfile as sf
+    from v2sa.metrics import THRESHOLDS
+    with av.open(observation['video']) as container:
+        stream = container.streams.video[0]
+        video_duration = float(stream.duration * stream.time_base) if stream.duration else container.duration / 1e6
+    duration = min(sf.info(observation['audio']).duration, video_duration)
+    trace = html.escape(json.dumps({'metric': 'acoustics_reverb', 'duration': duration, 'sources': []}), quote=True)
+    url = html.escape('/gradio_api/file=' + quote(str(Path(observation['video']).resolve()), safe='/'), quote=True)
+    target = 'High reverberation' if observation['reverb_class'] == 'high' else 'Dry'
+    parts = [f'<style>{SPATIAL_CSS}</style><section class="vsp" data-spatial-view data-trace="{trace}">']
+    if result:
+        scored = result['sources'][0]
+        parts.append(f'<header class="vsp-score"><strong>Score {result["score"]:g}</strong><span>'
+                     f'Top-5 semantics: {"match" if scored["semantic"] else "miss"} · '
+                     f'Reverberation: {"match" if scored["reverb"] else "miss"}</span></header>')
+    parts.append(f'<div class="vsp-layout"><div class="vsp-visual"><div class="vsp-video"><video muted playsinline preload="metadata" '
+                 f'aria-label="Original video, muted" src="{url}"></video><div class="vsp-overlay" data-spatial-overlay></div></div>'
+                 f'<p class="vsp-note">Expected environment: <strong>{target}</strong></p>')
+    if result:
+        rt60 = scored['rt60_s']
+        limit = max(1., math.ceil(rt60 * 1.2 * 10) / 10)
+        x = lambda value: 40 + 620 * value / limit
+        dry, high = THRESHOLDS['reverb_dry_seconds'], THRESHOLDS['reverb_high_seconds']
+        parts.append(f'<svg viewBox="0 0 700 130" style="width:100%" role="img" aria-label="Clip RT60 estimate {rt60:.3f} seconds; dry below {dry}, high above {high}">')
+        for left, right, color in [(0, dry, '#249177'), (dry, high, '#d9a441'), (high, limit, '#277da8')]:
+            parts.append(f'<rect x="{x(left):.2f}" y="40" width="{x(right)-x(left):.2f}" height="24" fill="{color}" opacity=".3"/>')
+        for value in (0, dry, high, limit):
+            parts.append(f'<path d="M{x(value):.2f},40V70" stroke="currentColor"/><text x="{x(value):.2f}" y="87" text-anchor="middle" fill="currentColor" font-size="13">{value:g}s</text>')
+        parts.append(f'<path d="M{x(rt60):.2f},30V68" stroke="currentColor" stroke-width="3"/>'
+                     f'<text x="350" y="20" text-anchor="middle" fill="currentColor" font-size="15">RT60: {rt60:.3f} s · {scored["predicted_reverb"]}</text>'
+                     '<text x="350" y="112" text-anchor="middle" fill="currentColor" font-size="13">Dry &lt; 0.3 s · Uncertain 0.3–0.5 s · High &gt; 0.5 s</text></svg>')
+    parts.append('</div><div class="vsp-audio"><strong>Original audio</strong><p class="vsp-note">All channels play together · video muted</p>'
+                 f'<div class="vsp-waveform" data-audio-track="0">{audio_view(observation["audio"], compact=True)}</div>'
+                 '<div class="vsp-controls"><button type="button" data-spatial-play aria-pressed="false">Play</button>'
+                 f'<input data-spatial-seek aria-label="Playback time" type="range" min="0" max="{duration}" step="0.01" value="0">'
+                 f'<output data-spatial-time>0.0 / {duration:.1f} s</output>'
+                 '<label class="vsp-volume">Volume<input data-spatial-volume aria-label="Audio volume" type="range" min="0" max="1" step="0.05" value="1"></label>'
+                 '<button type="button" data-spatial-fullscreen aria-label="Fullscreen video">⛶</button></div>'
+                 '<p class="vsp-note">RT60 estimates how long sound takes to decay by 60 dB. Credit requires the expected speech and reverberation class; uncertain earns zero.</p>'
+                 '<details><summary>How the score is computed</summary><p>BERP uses the channel mean, resampled to 16 kHz, peak-normalized before taking the first 20 seconds. '
+                 'One RT60 estimate describes the clip. PE-AV checks the original audio’s top five labels.</p></details></div></div></section>')
+    return ''.join(parts)
+
+
 def run_sample(engine, video, audio, labels, seed=None):
     data, cached = engine.evaluate(video, audio, labels, seed=seed)
     result = data['result']
-    if engine.depth:
+    if engine.acoustics:
+        source = result['sources'][0]
+        detail = f'RT60: **{source["rt60_s"]:.3f} s** · **{source["predicted_reverb"]}** · Top-5 semantics: **{"match" if source["semantic"] else "miss"}**.'
+    elif engine.depth:
         source = result['sources'][0]
         detail = f'**{source["aligned"]}/{source["transitions"]} transitions aligned** · Top-10 semantics: **{"match" if source["semantic"] else "miss"}**.'
     elif engine.spatial:
@@ -768,7 +826,62 @@ def build_spatial_tab(engine, gr):
             concurrency_limit=1, concurrency_id='evaluation')
 
 
+def build_acoustics_tab(engine, gr):
+    examples = {engine.default['vid']: engine}
+    for vid in REVERB_DEFAULTS.values():
+        if vid not in examples:
+            examples[vid] = SampleDemo(engine.data_root, None, engine.cache_dir, sample=vid,
+                                       seed=engine.seed, task=engine.task, dimension='acoustics')
+            examples[vid].config = engine.config
+    with gr.Column(elem_classes=['sample-panel']):
+        choice = gr.Radio(choices=[(name, vid) for name, vid in REVERB_DEFAULTS.items()],
+                          value=engine.default['vid'], label='GT example')
+        audio = gr.State(str(engine.audio))
+        state = gr.State(None)
+        summary = gr.Markdown(visible=False)
+
+        @gr.render(inputs=[state, choice, audio])
+        def show_result(data, vid, chosen_audio):
+            selected = examples[vid]
+            obs = data['observation'] if data else dict(selected.record, audio=chosen_audio)
+            gr.HTML(reverb_view(obs, data['result'] if data else None), js_on_load=SPATIAL_JS)
+            if data:
+                source = obs['sources'][0]
+                accepted = set(selected.taxonomy['equivalents'].get(source['label'], [])) | {source['label']}
+                with gr.Accordion('Semantic predictions', open=False):
+                    gr.Markdown(f'Expected speech: **{html.escape(source["label"])}**')
+                    gr.HTML(prediction_table(source['pred_classes'], accepted))
+
+        with gr.Accordion('Evaluate another audio', open=False):
+            gr.Markdown('Keep the selected video and its annotated environment; replace only the audio.')
+            upload = gr.UploadButton('Replace audio', file_types=['audio'], type='filepath')
+            seed = gr.Number(value=engine.seed, label='Seed', precision=0, minimum=0, maximum=2**32-1)
+            with gr.Row():
+                evaluate = gr.Button('Evaluate', variant='primary')
+                reset = gr.Button('Restore GT example')
+
+        def run(vid, path, chosen_seed):
+            selected = examples[vid]
+            try:
+                return run_sample(selected, str(selected.video), path, selected.labels, chosen_seed)
+            except Exception as error:
+                raise gr.Error(str(error)) from error
+
+        inputs, outputs = [choice, audio, seed], [summary, state]
+        engine.initial_callback = (run, inputs, outputs)
+        evaluate.click(run, inputs, outputs, concurrency_limit=1, concurrency_id='evaluation', api_name='acoustics_reverberation')
+        choice.change(lambda vid: (str(examples[vid].audio), '', None), choice, [audio, summary, state]).then(
+            run, inputs, outputs, concurrency_limit=1, concurrency_id='evaluation')
+        upload.upload(lambda path: (path, '', None), upload, [audio, summary, state], api_name='upload_acoustics_reverberation')
+        seed.input(lambda: ('', None), outputs=outputs)
+        reset.click(lambda vid: (str(examples[vid].audio), engine.seed), choice, [audio, seed]).then(
+            run, inputs, outputs, concurrency_limit=1, concurrency_id='evaluation')
+    engine.example_media = [str(p) for selected in examples.values() for p in (selected.video, selected.audio)]
+
+
 def build_tab(engine, gr):
+    if engine.acoustics:
+        return build_acoustics_tab(engine, gr)
     if engine.spatial:
         return build_spatial_tab(engine, gr)
     with gr.Column(elem_classes=['sample-panel'], elem_id=f'{engine.dimension}-{engine.task}-panel'):
@@ -855,7 +968,7 @@ def build_app(engines):
     import gradio as gr
 
     def page(group, entries, context):
-        gr.Markdown(f'# {group.title()} alignment')
+        gr.Markdown(f'# {group.title()} ' + ('consistency' if group == 'acoustics' else 'alignment'))
         with gr.Tabs():
             for task, engine in entries.items():
                 with gr.Tab(PAGES[group][task]) as tab:
@@ -897,9 +1010,11 @@ def main():
                for group, tasks in PAGES.items() if (base / group / 'metadata').is_dir() and (args.dimension is None or group == args.dimension)}
     if not engines:
         raise ValueError('No supported dimension metadata found under --data-root.')
+    app = build_app(engines)
     allowed = [str(args.cache_dir.resolve())] + [str(p) for entries in engines.values() for engine in entries.values()
                                                for p in (engine.video, engine.audio)]
-    build_app(engines).queue(default_concurrency_limit=1).launch(
+    allowed += [p for entries in engines.values() for engine in entries.values() for p in getattr(engine, 'example_media', [])]
+    app.queue(default_concurrency_limit=1).launch(
         server_name=args.host, server_port=args.port, share=False, allowed_paths=allowed)
 
 

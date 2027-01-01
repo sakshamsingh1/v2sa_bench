@@ -10,7 +10,7 @@ from .metrics import METRICS, dimension
 def metric_root(root, metric):
     root = Path(root).resolve()
     group = dimension(metric)
-    if root.name in {'semantics', 'temporal', 'spatial'}:
+    if root.name in {'semantics', 'temporal', 'spatial', 'acoustics'}:
         if root.name != group:
             raise ValueError(f'{metric} needs a {group} data root')
         return root
@@ -29,7 +29,7 @@ def read_records(data_root, metrics, pred_dir=None, sample=None):
     for metric in metrics:
         # Retain support for a single dimension's metadata directory.
         base = Path(data_root).resolve()
-        root = base if (base / 'metadata').is_dir() and base.name not in {'semantics', 'temporal', 'spatial'} else metric_root(base, metric)
+        root = base if (base / 'metadata').is_dir() and base.name not in {'semantics', 'temporal', 'spatial', 'acoustics'} else metric_root(base, metric)
         audio_root = Path(pred_dir).resolve() if pred_dir else root / 'media/audios/gt'
         with (root / 'metadata' / f'{METRICS[metric]}.tsv').open(newline='') as handle:
             rows = list(csv.DictReader(handle, delimiter='\t', quoting=csv.QUOTE_NONE))
@@ -80,6 +80,10 @@ def read_records(data_root, metrics, pred_dir=None, sample=None):
                     record['visual_lcr'] = row['visual_lcr']
                     if record['visual_lcr'] not in {'L', 'C', 'R'}:
                         raise ValueError(f'Invalid visual_lcr for {vid}')
+            if metric == 'acoustics_reverb':
+                record['reverb_class'] = row['reverb_class']
+                if record['reverb_class'] not in {'dry', 'high'}:
+                    raise ValueError(f'Invalid reverb_class for {vid}')
             if metric == 'spatial_depth':
                 depths = json.loads(row['depth_m'])
                 if (not isinstance(depths, list) or sum(x is not None for x in depths) < 2 or
