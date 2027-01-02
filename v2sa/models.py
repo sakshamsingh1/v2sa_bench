@@ -147,9 +147,13 @@ def load_task(task, config, taxonomy, seed=1234):
                     gpu_memory_utilization=config.get('gpu_memory_utilization', .9),
                     limit_mm_per_prompt={'audio': 1}, max_num_seqs=1, max_model_len=32768,
                     seed=seed, mm_encoder_attn_backend='TORCH_SDPA', hf_overrides={'enable_audio_output': False})
-        prompt = (Path(__file__).parent / 'assets/soundscape-prompt.txt').read_text()
-        classes = {'airport', 'bus', 'metro', 'metro_station', 'park', 'public_square',
-                   'shopping_mall', 'street_pedestrian', 'street_traffic', 'tram'}
+        from .metrics import SCENES
+        track = config.get('track', 'pov')
+        if track not in SCENES:
+            raise ValueError(f'Unknown soundscape track: {track}')
+        filename = 'soundscape-360-prompt.txt' if track == '360' else 'soundscape-prompt.txt'
+        prompt = (Path(__file__).parent / 'assets' / filename).read_text()
+        classes = set(SCENES[track])
 
         def soundscape(item):
             messages = [{'role': 'user', 'content': [{'type': 'audio', 'audio': item['audio']},

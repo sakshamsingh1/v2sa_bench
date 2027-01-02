@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .audio import semantic_mono
+
 import numpy as np
 import soundfile as sf
 
@@ -47,12 +49,14 @@ def infer(records, output, config, seed):
         key = hashlib.sha256((record['metric'] + '\0' + record['vid']).encode()).hexdigest()[:16]
         directory = output / key
         audio, rate = sf.read(record['audio'], always_2d=True)
-        if audio.shape[1] not in (1, 2) or not len(audio) or not np.isfinite(audio).all():
-            raise ValueError(f'Empty/non-finite audio: {record["audio"]}')
+        mono, reduction = semantic_mono(audio, record)
         if record['metric'].startswith('spatial_') and record['metric'] != 'spatial_depth' and audio.shape[1] != 2:
             raise ValueError('Spatial evaluation requires exactly two audio channels.')
         record['audio_format'] = 'mono' if audio.shape[1] == 1 else f'{audio.shape[1]}ch'
         record['provenance'] = {'model_config': config, 'seed': seed, 'observations': 'Fresh model inference'}
+        if record.get('track') == '360':
+            record['audio_format'] = 'FOA (W first)'
+            record['provenance']['semantic_audio'] = reduction
         if record['metric'] == 'perceptual_quality':
             record.pop('pq', None)
             continue
@@ -61,7 +65,7 @@ def infer(records, output, config, seed):
         if record['metric'] == 'spatial_multi':
             mono_path = Path(record['audio'])
         else:
-            sf.write(mono_path, audio.mean(1), rate, subtype='FLOAT')
+            sf.write(mono_path, mono, rate, subtype='FLOAT')
         paths[id(record)] = str(mono_path)
         if record['metric'] == 'spatial_multi':
             record['provenance']['spatial_extraction'] = {'precision': 'fp32', 'channels': 'independent', 'seed': 'base seed + canonical source offset'}
@@ -76,7 +80,7 @@ def infer(records, output, config, seed):
             if record['metric'] in {'semantic_multi', 'spatial_multi'} or record['metric'].startswith('temporal_'):
                 item = {'audio': str(mono_path), 'label': source['label'],
                         'output_audio': str(directory / f'source-{index}.wav')}
-                if record['metric'].startswith('temporal_'):
+                if record['metric'].startswith('temporal_') or record.get('track') == '360':
                     # Keep the research GT namespace for every input. Selection,
                     # request order, and audio file location must not change RNG.
                     item['seed_key'] = ['gt', record['vid'], source['id']]

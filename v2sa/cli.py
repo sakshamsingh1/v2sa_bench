@@ -6,11 +6,12 @@ from .io import read_records, write_jsonl, write_tsv
 from .metrics import METRICS, THRESHOLDS, dimension, score, summarize
 
 
-def main():
-    parser = argparse.ArgumentParser(description='Evaluate PoV alignment and perceptual quality.')
-    parser.add_argument('--data-root', type=Path, default=Path('data/pov/semantics'))
+def main(track='pov'):
+    supported = {m: task for m, task in METRICS.items() if track == 'pov' or dimension(m) == 'semantics'}
+    parser = argparse.ArgumentParser(description=f'Evaluate {track} audio.')
+    parser.add_argument('--data-root', type=Path, default=Path(f'data/{track}/semantics'))
     parser.add_argument('--pred-dir', type=Path, help='WAV files named <vid>.wav; defaults to released GT audio.')
-    parser.add_argument('--metrics', nargs='+', choices=['all', *METRICS], default=['all'])
+    parser.add_argument('--metrics', nargs='+', choices=['all', *supported], default=['all'])
     parser.add_argument('--dimension', choices=['semantics', 'temporal', 'spatial', 'acoustics', 'perceptual_quality'], help='Defaults to the data-root dimension, or all available dimensions for a PoV root.')
     parser.add_argument('--sample', nargs='+', action='extend', help='Exact video IDs; repeat --sample=ID for IDs beginning with a dash.')
     parser.add_argument('--model-config', type=Path, required=True)
@@ -18,12 +19,14 @@ def main():
     parser.add_argument('--output', type=Path, default=Path('outputs/evaluation'))
     args = parser.parse_args()
     group = args.dimension or (args.data_root.name if args.data_root.name in {'semantics', 'temporal', 'spatial', 'acoustics', 'perceptual_quality'} else None)
-    metrics = [m for m in METRICS if group is None or dimension(m) == group] if 'all' in args.metrics else list(dict.fromkeys(args.metrics))
+    metrics = [m for m in supported if group is None or dimension(m) == group] if 'all' in args.metrics else list(dict.fromkeys(args.metrics))
     if group is None and 'all' in args.metrics and not (args.data_root / 'metadata').is_dir():
         metrics = [m for m in metrics if (args.data_root / dimension(m) / 'metadata' / f'{METRICS[m]}.tsv').is_file()]
     if group and any(dimension(m) != group for m in metrics):
         parser.error('Selected metrics conflict with --dimension/data-root.')
-    records = read_records(args.data_root, metrics, args.pred_dir, args.sample)
+    if not metrics:
+        parser.error('No supported metrics for this track and data root.')
+    records = read_records(args.data_root, metrics, args.pred_dir, args.sample, track=track)
     taxonomy = json.loads((Path(__file__).parent / 'assets/taxonomy.json').read_text())
     config = json.loads(args.model_config.read_text())
     needed = {'semantic'} if any(m not in {'soundscape', 'perceptual_quality'} for m in metrics) else set()
@@ -38,6 +41,8 @@ def main():
     if 'perceptual_quality' in metrics:
         needed.add('quality')
     config = {name: config[name] for name in needed if name in config}
+    if track == '360' and 'soundscape' in metrics:
+        config.setdefault('soundscape', {})['track'] = track
     output = args.output.resolve()
     if output.exists() and any(output.iterdir()):
         parser.error('Output directory is not empty; choose another --output.')
@@ -56,7 +61,7 @@ def main():
     except Exception as error:
         failures.append({'metric': 'inference', 'vid': '', 'error': str(error)})
     write_jsonl(output / 'observations.jsonl', records)
-    run = {'data_root': str(args.data_root.resolve()), 'pred_dir': str(args.pred_dir.resolve()) if args.pred_dir else 'GT',
+    run = {'track': track, 'data_root': str(args.data_root.resolve()), 'pred_dir': str(args.pred_dir.resolve()) if args.pred_dir else 'GT',
            'metrics': metrics, 'seed': args.seed, 'thresholds': THRESHOLDS,
            'selected_clips': len(records), 'complete': not failures, 'model_config': config}
     (output / 'run.json').write_text(json.dumps(run, indent=2) + '\n')

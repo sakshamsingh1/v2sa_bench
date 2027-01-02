@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
+from v2sa.metrics import SCENES as TRACK_SCENES
+
 ROOT = Path(__file__).resolve().parent
 TASKS = {'single_source': 'Single-source', 'multi_source': 'Multi-source', 'soundscape': 'Soundscape'}
 PAGES = {'semantics': TASKS, 'temporal': {'multi_source': 'Multi-source', 'sustained': 'Sustained', 'transient': 'Transient'},
@@ -21,8 +23,10 @@ METRIC_NAMES = {'semantics': {'single_source': 'semantic_single', 'multi_source'
                 'spatial': {'single_static': 'spatial_static', 'single_moving': 'spatial_moving', 'multi_source': 'spatial_multi', 'depth_loudness': 'spatial_depth'},
                 'acoustics': {'reverberation': 'acoustics_reverb'},
                 'perceptual_quality': {'quality': 'perceptual_quality'}}
-SCENES = ['airport', 'bus', 'metro', 'metro_station', 'park', 'public_square',
-          'shopping_mall', 'street_pedestrian', 'street_traffic', 'tram']
+SCENES = TRACK_SCENES['pov']
+FOA_DEFAULTS = {'single_source': 'KVvDejzzQjM-232.0_242.0',
+                'multi_source': '-3GumCmyAIk_210',
+                'soundscape': '0FB9jMXMP8A_120.0_130.0'}
 DEFAULTS = {'single_source': '4Vq6WDtxTt4_63.029_68.628', 'multi_source': '1KdG964N84w_60_65'}
 
 TEMPORAL_DEFAULTS = {'transient': 'PsqjkpjJ0K0_00021000_00038602',
@@ -285,7 +289,10 @@ def audio_view(path, sync=False, compact=False):
 
 
 class SampleDemo:
-    def __init__(self, data_root, model_config, cache_dir, sample=None, seed=42, task='multi_source', dimension='semantics'):
+    def __init__(self, data_root, model_config, cache_dir, sample=None, seed=42, task='multi_source', dimension='semantics', track='pov'):
+        self.track = track
+        if track not in TRACK_SCENES or (track == '360' and dimension != 'semantics'):
+            raise ValueError('360 currently supports the semantics dimension only.')
         self.task = task
         self.dimension = dimension
         self.temporal = dimension == 'temporal'
@@ -303,12 +310,15 @@ class SampleDemo:
         settings = json.loads(Path(model_config).read_text()) if model_config else {}
         needed = ['quality'] if self.quality else ['semantic', 'reverb'] if self.acoustics else (['semantic', 'separate'] if task == 'multi_source' else ['semantic']) if self.spatial else ['semantic', 'separate', 'temporal'] if self.temporal else ['soundscape'] if task == 'soundscape' else ['semantic', 'separate'] if task == 'multi_source' else ['semantic']
         self.config = {key: settings[key] for key in needed if key in settings}
+        if track == '360' and task == 'soundscape':
+            self.config.setdefault('soundscape', {})['track'] = track
         # UI-only edits do not invalidate model predictions.
         self.version = {name: digest(ROOT / name) for name in
-                        ('v2sa/models.py', 'v2sa/inference.py', 'v2sa/metrics.py', 'v2sa/io.py',
-                         'v2sa/sync.py', 'v2sa/video.py', 'v2sa/assets/taxonomy.json', 'v2sa/assets/soundscape-prompt.txt') + (('v2sa/quality.py',) if self.quality else ('v2sa/reverb.py',) if self.acoustics else ('v2sa/depth.py',) if self.depth else ('v2sa/spatial.py',) if self.spatial else ())}
+                        ('v2sa/models.py', 'v2sa/inference.py', 'v2sa/audio.py', 'v2sa/metrics.py', 'v2sa/io.py',
+                         'v2sa/sync.py', 'v2sa/video.py', 'v2sa/assets/taxonomy.json', 'v2sa/assets/soundscape-prompt.txt') + (('v2sa/assets/soundscape-360-prompt.txt',) if track == '360' else ()) + (('v2sa/quality.py',) if self.quality else ('v2sa/reverb.py',) if self.acoustics else ('v2sa/depth.py',) if self.depth else ('v2sa/spatial.py',) if self.spatial else ())}
         with (self.data_root / 'metadata' / f'{task}.tsv').open(newline='') as handle:
             rows = list(csv.DictReader(handle, delimiter='\t', quoting=csv.QUOTE_NONE))
+        sample = sample or ((FOA_DEFAULTS.get(task) if any(row['vid'] == FOA_DEFAULTS.get(task) for row in rows) else rows[0]['vid']) if track == '360' else None)
         sample = sample or (next(iter(QUALITY_DEFAULTS.values())) if self.quality else next(iter(REVERB_DEFAULTS.values())) if self.acoustics else TEMPORAL_DEFAULTS.get(task) if self.temporal else SPATIAL_DEFAULTS.get(task) if self.spatial else DEFAULTS.get(task))
         found = [row for row in rows if row['vid'] == sample] if sample else ([row for row in rows if row['scene'] == 'metro_station'][:1] if task == 'soundscape' else rows[:1])
         if len(found) != 1:
@@ -320,7 +330,7 @@ class SampleDemo:
         if not self.video.is_file() or not self.audio.is_file():
             raise FileNotFoundError('Default video/audio is missing.')
         from v2sa.io import read_records
-        self.record = read_records(self.data_root, [self.metric], sample=[self.default['vid']])[0]
+        self.record = read_records(self.data_root, [self.metric], sample=[self.default['vid']], track=track)[0]
         self.mask_identity = {str(p.relative_to(self.data_root)): digest(p)
                               for p in {Path(source['mask']) for source in self.record['sources'] if source.get('mask')}}
 
@@ -335,7 +345,7 @@ class SampleDemo:
         seed = int(seed)
         if not video or not audio:
             raise ValueError('Provide both a video and the audio to evaluate.')
-        choices = SCENES if self.task == 'soundscape' else self.taxonomy['vocabulary']
+        choices = TRACK_SCENES[self.track] if self.task == 'soundscape' else self.taxonomy['vocabulary']
         if self.quality and labels:
             raise ValueError('Perceptual quality does not use semantic labels.')
         if not self.quality and (not labels or len(labels) != len(set(labels)) or set(labels) - set(choices)):
@@ -346,7 +356,7 @@ class SampleDemo:
             raise ValueError('Select at least two expected sources.')
         if self.annotated and (digest(video) != digest(self.video) or labels != self.labels):
             raise ValueError('Keep the selected video and its annotations; replace only the audio.')
-        identity = {'dimension': self.dimension, 'task': self.task, 'video': digest(video), 'audio': digest(audio), 'labels': labels,
+        identity = {'track': self.track, 'dimension': self.dimension, 'task': self.task, 'video': digest(video), 'audio': digest(audio), 'labels': labels,
                     'sample': self.record['vid'],
                     'sources': [{'id': source['id'], 'label': source['label'], 'mask_prefix': source.get('mask_prefix', ''), 'seed_offset': source.get('seed_offset')}
                                 for source in self.record['sources']],
@@ -368,6 +378,8 @@ class SampleDemo:
                   'audio_format': 'mono' if sf.info(audio).channels == 1 else f'{sf.info(audio).channels}ch',
                   'video': str(Path(video).resolve()), 'audio': str(Path(audio).resolve()),
                   'sources': [] if self.task == 'soundscape' else [{'id': str(i), 'label': label} for i, label in enumerate(labels)]}
+        if self.track == '360':
+            record['track'] = self.track
         if self.annotated:
             record['sources'] = copy.deepcopy(self.record['sources'])
         if self.spatial:
@@ -908,7 +920,164 @@ def build_clip_tab(engine, gr):
     engine.example_media = [str(p) for selected in examples.values() for p in (selected.video, selected.audio)]
 
 
+PANORAMA_JS = """
+const root=element.querySelector('[data-foa-view]');
+if(root){
+ const video=root.querySelector('video'),canvas=root.querySelector('canvas');
+ const tracks=[...root.querySelectorAll('[data-foa-track]')],buttons=[...root.querySelectorAll('[data-foa-listen]')];
+ let audio=tracks[0].querySelector('audio');
+ const seek=root.querySelector('[data-seek]'),play=root.querySelector('[data-play]'),clock=root.querySelector('output');
+ const duration=Number(root.dataset.duration),heading=root.querySelector('[data-heading]');
+ const controller=new AbortController(),on=(node,event,fn)=>node.addEventListener(event,fn,{signal:controller.signal});
+ let yaw=0,pitch=0,fov=80,frame=0,drag=null,gl=canvas.getContext('webgl',{alpha:false});
+ let program,texture,position,view;
+ if(gl){
+  try{
+   const shader=(type,source)=>{const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;};
+   program=gl.createProgram();
+   gl.attachShader(program,shader(gl.VERTEX_SHADER,'attribute vec2 p;varying vec2 q;void main(){q=p;gl_Position=vec4(p,0.,1.);}'));
+   gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`precision mediump float;
+    varying vec2 q;uniform sampler2D image;uniform vec4 view;
+    void main(){vec3 d=normalize(vec3(q.x*view.w*view.z,q.y*view.z,-1.));
+     d=vec3(d.x,d.y*cos(view.y)-d.z*sin(view.y),d.y*sin(view.y)+d.z*cos(view.y));
+     d=vec3(d.x*cos(view.x)-d.z*sin(view.x),d.y,d.x*sin(view.x)+d.z*cos(view.x));
+     vec2 uv=vec2(fract(.5+atan(d.x,-d.z)/6.2831853),.5-asin(clamp(d.y,-1.,1.))/3.14159265);
+     gl_FragColor=texture2D(image,uv);}`));
+   gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
+   const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);
+   position=gl.getAttribLocation(program,'p');gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,2,gl.FLOAT,false,0,0);view=gl.getUniformLocation(program,'view');
+   texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  }catch(error){gl=null;}
+ }
+ if(!gl){canvas.hidden=true;video.hidden=false;root.querySelector('[data-heading]').textContent='Panorama unavailable · showing the original equirectangular video';}
+ function draw(){
+  if(!gl||video.readyState<2||!root.isConnected)return;
+  const width=Math.max(1,Math.round(canvas.clientWidth*Math.min(devicePixelRatio,2))),height=Math.round(width*9/16);
+  if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;gl.viewport(0,0,width,height);}
+  gl.useProgram(program);gl.uniform4f(view,yaw,pitch,Math.tan(fov*Math.PI/360),width/height);
+  gl.bindTexture(gl.TEXTURE_2D,texture);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,video);gl.drawArrays(gl.TRIANGLES,0,6);
+  const angle=((yaw*180/Math.PI)%360+360)%360;heading.textContent=`View ${angle.toFixed(0)}° · drag to look around · scroll to zoom`;
+ }
+ function update(){
+  seek.value=Math.min(audio.currentTime,duration);clock.textContent=`${audio.currentTime.toFixed(1)} / ${duration.toFixed(1)} s`;
+  const percent=100*Math.min(1,audio.currentTime/duration);
+  root.querySelectorAll('.playhead').forEach(line=>{line.setAttribute('x1',8*percent);line.setAttribute('x2',8*percent);});
+ }
+ function pause(){audio.pause();video.pause();play.textContent='Play';play.setAttribute('aria-pressed','false');cancelAnimationFrame(frame);}
+ function tick(){if(!root.isConnected){pause();return;}if(audio.currentTime>=duration){pause();return;}if(Math.abs(video.currentTime-audio.currentTime)>.15)video.currentTime=audio.currentTime;update();draw();frame=requestAnimationFrame(tick);}
+ function scrub(t){audio.currentTime=Math.max(0,Math.min(duration,t));video.currentTime=audio.currentTime;update();draw();}
+ on(play,'click',async()=>{if(!audio.paused){pause();return;}if(audio.currentTime>=duration-.02)scrub(0);try{video.currentTime=audio.currentTime;await Promise.all([audio.play(),video.play()]);play.textContent='Pause';play.setAttribute('aria-pressed','true');tick();}catch(error){pause();}});
+ tracks.forEach(track=>{const player=track.querySelector('audio');on(player,'ended',()=>{if(player===audio)pause();});on(player,'timeupdate',()=>{if(player===audio)update();});});
+ buttons.forEach((button,i)=>on(button,'click',()=>{const time=audio.currentTime,playing=!audio.paused;pause();audio=tracks[i].querySelector('audio');tracks.forEach((track,j)=>track.hidden=i!==j);buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));scrub(time);if(playing)play.click();}));
+ on(video,'loadeddata',draw);on(video,'seeked',draw);on(seek,'input',()=>scrub(Number(seek.value)));
+ root.querySelectorAll('[data-waveform]').forEach(w=>on(w,'click',event=>{const box=w.getBoundingClientRect();scrub(duration*(event.clientX-box.left)/box.width);}));
+ on(canvas,'pointerdown',event=>{drag=[event.clientX,event.clientY,yaw,pitch];canvas.setPointerCapture(event.pointerId);});
+ on(canvas,'pointermove',event=>{if(drag){yaw=drag[2]-(event.clientX-drag[0])*.006;pitch=Math.max(-1.4,Math.min(1.4,drag[3]+(event.clientY-drag[1])*.006));draw();}});
+ on(canvas,'pointerup',()=>drag=null);on(canvas,'pointercancel',()=>drag=null);
+ on(canvas,'wheel',event=>{event.preventDefault();fov=Math.max(40,Math.min(110,fov+event.deltaY*.04));draw();});
+ on(canvas,'keydown',event=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key))return;event.preventDefault();if(event.key==='Home'){yaw=0;pitch=0;fov=80;}else if(event.key==='ArrowLeft')yaw-=.15;else if(event.key==='ArrowRight')yaw+=.15;else pitch=Math.max(-1.4,Math.min(1.4,pitch+(event.key==='ArrowUp' ? .15 : -.15)));draw();});
+ on(root.querySelector('[data-reset-view]'),'click',()=>{yaw=0;pitch=0;fov=80;draw();});
+ const resize=new ResizeObserver(draw);resize.observe(canvas);
+ const visible=new IntersectionObserver(entries=>{if(!entries[0].isIntersecting)pause();});visible.observe(root);
+ const removed=new MutationObserver(()=>{if(!root.isConnected){pause();controller.abort();resize.disconnect();visible.disconnect();removed.disconnect();if(gl){gl.deleteTexture(texture);gl.deleteProgram(program);}}});removed.observe(document.body,{childList:true,subtree:true});
+ draw();
+}
+"""
+
+
+def foa_view(engine, video, audio, observation=None):
+    """Listen to W; never let the browser implicitly downmix FOA."""
+    import numpy as np
+    import soundfile as sf
+    from v2sa.audio import semantic_mono
+    samples, rate = sf.read(audio, always_2d=True, dtype='float32')
+    mono, _ = semantic_mono(samples, {'track': '360'})
+    directory = engine.cache_dir / 'listening'
+    directory.mkdir(exist_ok=True)
+    preview = directory / f'{digest(audio)}-w.wav'
+    if not preview.is_file():
+        sf.write(preview, mono, rate, subtype='FLOAT')
+    duration = len(samples) / rate
+    url = html.escape('/gradio_api/file=' + quote(str(Path(video).resolve()), safe='/'), quote=True)
+    waveforms = audio_view(audio, compact=True)
+    native_url = html.escape('/gradio_api/file=' + quote(str(Path(audio).resolve()), safe='/'), quote=True)
+    w_url = html.escape('/gradio_api/file=' + quote(str(preview.resolve()), safe='/'), quote=True)
+    waveforms = waveforms.replace(f'src="{native_url}"', f'src="{w_url}"').replace('Channel 1</div>', 'W (channel 1)</div>')
+    tracks = [('Mixture · W', waveforms)]
+    for source in (observation or {}).get('sources', []):
+        if source.get('source_audio'):
+            tracks.append((source['label'], audio_view(source['source_audio'], compact=True)))
+    controls = ''.join(f'<button data-foa-listen type="button" aria-pressed="{str(i == 0).lower()}">{html.escape(label)}</button>' for i, (label, _) in enumerate(tracks))
+    players = ''.join(f'<div data-foa-track {"hidden" if i else ""}>{view}</div>' for i, (_, view) in enumerate(tracks))
+    return (f'<section data-foa-view data-duration="{duration}" style="border:1px solid #ccd5de;border-radius:12px;padding:16px">'
+            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:20px">'
+            f'<div><video hidden muted playsinline preload="auto" src="{url}" style="width:100%"></video>'
+            '<canvas tabindex="0" aria-label="360-degree video: drag or use arrow keys to look around; Home resets" style="width:100%;aspect-ratio:16/9;touch-action:none;cursor:grab;border-radius:8px;background:#15202b"></canvas>'
+            '<p data-heading style="font-size:12px">Drag to look around · arrow keys also work</p>'
+            '<button data-reset-view type="button">Reset view</button></div>'
+            '<div><strong>FOA · W-channel listening</strong><p style="font-size:13px">Mixture: four channel waveforms, W playback. Separated sources: mono. View rotation does not rotate the audio.</p>'
+            f'<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">{controls}</div>{players}</div></div><div style="display:flex;align-items:center;gap:12px;margin-top:12px">'
+            '<button data-play type="button" aria-pressed="false">Play</button>'
+            f'<input data-seek aria-label="Playback time" style="flex:1" type="range" min="0" max="{duration}" step="0.01" value="0">'
+            f'<output>0.0 / {duration:.1f} s</output></div></section>')
+
+
+def build_foa_tab(engine, gr):
+    with gr.Column():
+        video, audio, state = gr.State(str(engine.video)), gr.State(str(engine.audio)), gr.State(None)
+        @gr.render(inputs=[state, audio])
+        def show_preview(data, path):
+            gr.HTML(foa_view(engine, str(engine.video), path, data['observation'] if data else None), js_on_load=PANORAMA_JS)
+        summary = gr.Markdown()
+        with gr.Accordion('Evaluate another audio', open=False):
+            gr.Markdown('Keep this annotated video and replace its four-channel FOA soundtrack. W must be the first channel.')
+            upload = gr.UploadButton('Replace FOA audio', file_types=['audio'], type='filepath')
+            seed = gr.Number(value=engine.seed, label='Seed', precision=0, minimum=0, maximum=2**32-1)
+            with gr.Row():
+                evaluate = gr.Button('Evaluate', variant='primary')
+                reset = gr.Button('Restore GT example')
+        @gr.render(inputs=state)
+        def show_result(data):
+            if not data:
+                return
+            obs, result = data['observation'], data['result']
+            if engine.task == 'soundscape':
+                gr.Markdown(f'Expected scene: **{html.escape(obs["scene"])}**')
+                gr.HTML(prediction_table(obs['scene_predictions'], {obs['scene']}, 3))
+                if obs.get('scene_reason'):
+                    gr.Markdown(html.escape(obs['scene_reason']))
+                return
+            for source, scored in zip(obs['sources'], result['sources']):
+                gr.Markdown(f'### {html.escape(source["label"])} · {"Match" if scored["semantic"] else "Miss"}')
+                accepted = set(engine.taxonomy['equivalents'].get(source['label'], [])) | {source['label']}
+                gr.HTML(prediction_table(source['pred_classes'], accepted))
+        def run(v, a, chosen_seed):
+            try:
+                return run_sample(engine, v, a, engine.labels, chosen_seed)
+            except Exception as error:
+                raise gr.Error(str(error)) from error
+        inputs, outputs = [video, audio, seed], [summary, state]
+        engine.initial_callback = (run, inputs, outputs)
+        evaluate.click(run, inputs, outputs, concurrency_limit=1, concurrency_id='evaluation', api_name=f'360_semantics_{engine.task}')
+        def replace(path):
+            try:
+                from v2sa.audio import semantic_mono
+                import soundfile as sf
+                samples, _ = sf.read(path, always_2d=True, dtype='float32')
+                semantic_mono(samples, {'track': '360'})
+                return path, '', None
+            except Exception as error:
+                raise gr.Error(str(error)) from error
+        upload.upload(replace, upload, [audio, summary, state])
+        seed.input(lambda: ('', None), outputs=outputs)
+        reset.click(lambda: (str(engine.audio), engine.seed), outputs=[audio, seed]).then(
+            run, inputs, outputs, concurrency_limit=1, concurrency_id='evaluation')
+
+
 def build_tab(engine, gr):
+    if engine.track == '360':
+        return build_foa_tab(engine, gr)
     if engine.acoustics or engine.quality:
         return build_clip_tab(engine, gr)
     if engine.spatial:
@@ -997,11 +1166,12 @@ def build_app(engines):
     import gradio as gr
 
     def page(group, entries, context):
-        heading = group.replace('_', ' ').title()
+        first = next(iter(entries.values()))
+        heading = ('360° · ' if first.track == '360' else 'PoV · ') + first.dimension.replace('_', ' ').title()
         gr.Markdown(f'# {heading}' + (' consistency' if group == 'acoustics' else '' if group == 'perceptual_quality' else ' alignment'))
         with gr.Tabs():
             for task, engine in entries.items():
-                with gr.Tab(PAGES[group][task]) as tab:
+                with gr.Tab(PAGES[engine.dimension][task]) as tab:
                     build_tab(engine, gr)
                 callback, inputs, outputs = engine.initial_callback
                 tab.select(callback, inputs=inputs, outputs=outputs, concurrency_limit=1, concurrency_id='evaluation')
@@ -1011,10 +1181,10 @@ def build_app(engines):
 
     groups = list(engines)
     with gr.Blocks(title='V2SA-Bench') as app:
-        gr.Navbar(main_page_name=groups[0].replace('_', ' ').title())
+        gr.Navbar(main_page_name='360° Semantics' if groups[0] == '360_semantics' else groups[0].replace('_', ' ').title())
         page(groups[0], engines[groups[0]], app)
     for group in groups[1:]:
-        with app.route(group.replace('_', ' ').title(), f'/{group}') as route:
+        with app.route('360° Semantics' if group == '360_semantics' else group.replace('_', ' ').title(), f'/{group}') as route:
             page(group, engines[group], route)
     return app
 
@@ -1025,6 +1195,7 @@ def parse_args():
     parser.add_argument('--model-config', type=Path, required=True)
     parser.add_argument('--cache-dir', type=Path, default=Path('outputs/demo'))
     parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--track', choices=['pov', '360'], help='Show one track; defaults to both available tracks.')
     parser.add_argument('--dimension', choices=list(PAGES), help='Show one dimension; defaults to all available dimensions.')
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=7860)
@@ -1035,9 +1206,26 @@ def main():
     args = parse_args()
     os.environ['GRADIO_TEMP_DIR'] = str(args.cache_dir.resolve() / 'uploads')
     base = args.data_root.parent if args.data_root.name in PAGES else args.data_root
-    engines = {group: {task: SampleDemo(base / group, args.model_config, args.cache_dir, seed=args.seed,
-                                      task=task, dimension=group) for task in tasks if (base / group / 'metadata' / f'{task}.tsv').is_file()}
-               for group, tasks in PAGES.items() if (base / group / 'metadata').is_dir() and (args.dimension is None or group == args.dimension)}
+    # Accept a release root, track root, or dimension root, preserving PoV commands.
+    if base.name in {'pov', '360'}:
+        tracks = {track: base.parent / track for track in ('pov', '360')}
+    elif (base / 'pov').is_dir() or (base / '360').is_dir():
+        tracks = {track: base / track for track in ('pov', '360')}
+    else:
+        tracks = {'pov': base}
+    engines = {}
+    for track, track_root in tracks.items():
+        if args.track and args.track != track:
+            continue
+        for group, tasks in PAGES.items():
+            if (track == '360' and group != 'semantics') or (args.dimension and args.dimension != group):
+                continue
+            folder = track_root / group
+            entries = {task: SampleDemo(folder, args.model_config, args.cache_dir, seed=args.seed,
+                                        task=task, dimension=group, track=track)
+                       for task in tasks if (folder / 'metadata' / f'{task}.tsv').is_file()}
+            if entries:
+                engines['360_semantics' if track == '360' else group] = entries
     if not engines:
         raise ValueError('No supported dimension metadata found under --data-root.')
     app = build_app(engines)

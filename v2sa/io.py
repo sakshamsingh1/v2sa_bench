@@ -23,7 +23,11 @@ def component(value):
     return value
 
 
-def read_records(data_root, metrics, pred_dir=None, sample=None):
+def read_records(data_root, metrics, pred_dir=None, sample=None, track='pov'):
+    if track not in {'pov', '360'}:
+        raise ValueError(f'Unknown track: {track}')
+    if track == '360' and any(dimension(metric) != 'semantics' for metric in metrics):
+        raise ValueError('The 360 track currently supports semantics only.')
     selected = set(sample or [])
     records = []
     for metric in metrics:
@@ -47,6 +51,8 @@ def read_records(data_root, metrics, pred_dir=None, sample=None):
             record = {'vid': vid, 'metric': metric, 'audio_origin': 'replacement' if pred_dir else 'gt',
                       'audio': str(audio_root / f'{vid}.wav'),
                       'video': str(root / 'media/videos' / f'{vid}.mp4'), 'sources': []}
+            if track == '360':
+                record['track'] = track
             if metric == 'soundscape':
                 record['scene'] = row['scene']
             elif metric != 'perceptual_quality':

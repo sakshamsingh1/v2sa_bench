@@ -2,6 +2,13 @@
 import statistics
 import math
 
+SCENES = {
+    'pov': ['airport', 'bus', 'metro', 'metro_station', 'park', 'public_square',
+            'shopping_mall', 'street_pedestrian', 'street_traffic', 'tram'],
+    '360': ['natural_outdoor', 'pedestrian_civic', 'road_traffic',
+            'transport_interior_hub', 'indoor_public_social'],
+}
+
 METRICS = {'semantic_single': 'single_source', 'semantic_multi': 'multi_source', 'soundscape': 'soundscape'}
 METRICS.update(temporal_sustained='sustained', temporal_transient='transient', temporal_multi='multi_source')
 METRICS.update(spatial_static='single_static', spatial_moving='single_moving', spatial_multi='multi_source')

@@ -1,0 +1,88 @@
+Analyze this recording as a closed-set acoustic-scene classification task. The
+target is the overall soundscape/environment, not the dominant sound source.
+
+First infer only these acoustic attributes, using "uncertain" when evidence is
+not directly audible:
+
+- enclosure: indoor, outdoor, semi_enclosed, or uncertain
+- natural_ambience: low, medium, high, or uncertain
+- pedestrian_or_civic_activity: low, medium, high, or uncertain
+- road_traffic_activity: low, medium, high, or uncertain
+- public_transport_evidence: present, absent, or uncertain
+- indoor_social_activity: low, medium, high, or uncertain
+- announcement_evidence: present, absent, or uncertain
+- reverberation: low, medium, high, or uncertain
+
+Candidate definitions:
+- natural_outdoor: park, forest, trail, beach, river, waterfall, or another
+  predominantly natural open environment. Natural scenes can be quiet; absence
+  of birds or water is not evidence of an indoor scene. Positive cues include
+  wind, foliage, insects, birds, water, surf, and unstructured open-air ambience.
+- pedestrian_civic: pedestrian street, public square, plaza, or outdoor market;
+  a built outdoor public space where pedestrian/civic activity is more
+  characteristic than road traffic. These scenes may be sparse or quiet and do
+  not require a dense crowd. Mixed footsteps, scattered voices, distant urban
+  noise, and open or semi-open acoustics support this class.
+- road_traffic: active roadway or traffic corridor characterized by recurring
+  road vehicles or continuous road noise across the clip. A single pass-by,
+  bicycle, isolated engine, or generic low-frequency rumble is insufficient.
+- transport_interior_hub: airport, train/metro station or platform, or the
+  interior of a train, metro, bus, or tram. This class requires at least two
+  independent transit cues, such as a PA announcement plus platform acoustics,
+  repeated door signals plus vehicle motion, or unmistakable rail behavior plus
+  a station/interior soundscape. Generic rumble, metallic noise, a bell, a
+  single vehicle, or reverberation alone does not pass this evidence gate.
+- indoor_public_social: shopping mall, restaurant, cafe, stadium/arena, or
+  another public social venue whose indoor/crowd ambience is more characteristic
+  than transit activity. This class requires both credible enclosed or venue
+  acoustics and sustained social/commercial evidence such as diffuse chatter,
+  crowd reactions, tableware, or recurring public activity. Silence, one voice,
+  reverberation, music, or one instrument alone does not pass this evidence gate.
+
+Important rules:
+- Judge the sustained background environment across the recording.
+- Ignore the lexical or semantic content of speech. Do not use spoken place
+  names, narration, dialogue, or verbal descriptions of the surroundings as
+  evidence. Speech may contribute only non-semantic cues such as crowd density,
+  distance, and reverberation.
+- Do not equate a clearly audible object with the scene class. For example, one
+  car does not prove road_traffic, and one voice does not prove
+  indoor_public_social.
+- Music or an isolated instrument does not establish a restaurant, stadium,
+  civic space, or other location; use only the surrounding acoustic ambience.
+- Absence of natural sounds, traffic, or crowds does not prove that a recording
+  is indoors. Do not infer enclosure from silence or missing cues; use
+  "uncertain" unless reflections or other spatial evidence are audible.
+- Generic speech, music, rumble, hum, reverberation, or metallic noise alone is
+  not enough to identify a location.
+- Do not infer motion or transit context from timbre alone.
+- Do not invent cues that are not clearly audible.
+- Treat all five classes as equally likely before listening.
+- Evaluate every candidate independently and strongly penalize contradictory
+  attributes.
+
+Decision procedure:
+1. Temporarily ignore isolated foreground events, speech meaning, and music;
+   characterize the sustained background and enclosure.
+2. Apply the positive evidence gates above. Do not select
+   transport_interior_hub or indoor_public_social merely because other classes
+   lack evidence.
+3. Separate road_traffic from pedestrian_civic by recurrence: continuous or
+   multiple road vehicles favor road_traffic; sparse human/urban ambience with
+   no recurring road flow favors pedestrian_civic.
+4. Separate natural_outdoor from pedestrian_civic by the background bed:
+   ecological/water/wind ambience favors natural_outdoor; diffuse built-space
+   human or urban ambience favors pedestrian_civic.
+5. If evidence remains weak, keep attributes uncertain and rank candidates by
+   the few positive cues actually present, not by imagined examples.
+
+Keep the private analysis concise, make a decision, and emit the requested JSON
+before the generation limit.
+
+Rank all five distinct labels from most to least likely:
+[natural_outdoor, pedestrian_civic, road_traffic, transport_interior_hub,
+ indoor_public_social]
+
+Return only:
+{"class_pred":["rank1","rank2","rank3","rank4","rank5"],
+ "reason":"Explain rank 1 using the inferred acoustic attributes and state why the closest alternative ranked lower."}
