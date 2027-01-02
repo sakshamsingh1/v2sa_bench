@@ -120,6 +120,10 @@ def load_task(task, config, taxonomy, seed=1234):
             return prediction
         return separate
 
+    if task == 'quality':
+        from .quality import QualityEstimator
+        return QualityEstimator(config)
+
     if task == 'reverb':
         from .reverb import ReverberationEstimator
         return ReverberationEstimator(config, device)
@@ -175,9 +179,31 @@ def load_task(task, config, taxonomy, seed=1234):
     raise ValueError(f'Unknown model task: {task}')
 
 
+def predict_items(task, items, predict, batch_size=8):
+    """Keep historical quality batches while returning predictions in input order."""
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError('Model batch_size must be a positive integer.')
+    order = sorted(range(len(items)), key=lambda i: Path(items[i]['audio']).name) if task == 'quality' else list(range(len(items)))
+    size = batch_size if task == 'quality' else 1
+    results = [None] * len(items)
+    for start in range(0, len(order), size):
+        indices = order[start:start + size]
+        print(f'{task}: {start + len(indices)}/{len(items)}', flush=True)
+        try:
+            predictions = predict([items[i] for i in indices]) if task == 'quality' else [predict(items[indices[0]])]
+            if len(predictions) != len(indices):
+                raise RuntimeError('Model returned an incomplete batch.')
+        except Exception as error:
+            print(f'ERROR: {type(error).__name__}: {error}', flush=True)
+            predictions = [{'error': f'{type(error).__name__}: {error}'} for _ in indices]
+        for index, prediction in zip(indices, predictions):
+            results[index] = prediction
+        yield results
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--task', choices=['semantic', 'separate', 'soundscape', 'temporal', 'reverb'], required=True)
+    parser.add_argument('--task', choices=['semantic', 'separate', 'soundscape', 'temporal', 'reverb', 'quality'], required=True)
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
@@ -187,13 +213,7 @@ def main():
     settings = dict(request['config'])
     predict = load_task(args.task, settings, taxonomy, seed=request['seed'])
     results = []
-    for index, item in enumerate(request['items'], 1):
-        print(f'{args.task}: {index}/{len(request["items"])}', flush=True)
-        try:
-            results.append(predict(item))
-        except Exception as error:
-            print(f'ERROR: {type(error).__name__}: {error}', flush=True)
-            results.append({'error': f'{type(error).__name__}: {error}'})
+    for results in predict_items(args.task, request['items'], predict, settings.get('batch_size', 8)):
         # Retain completed results if the worker is interrupted.
         temporary = args.output.with_suffix('.tmp')
         temporary.write_text(json.dumps(results, allow_nan=False) + '\n')

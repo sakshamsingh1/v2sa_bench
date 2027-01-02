@@ -112,7 +112,7 @@ class Reverberation(unittest.TestCase):
                 self.assertEqual(b['result']['score'], 0)
 
     def test_view_has_one_shared_player_and_clip_level_thresholds(self):
-        from demo import reverb_view
+        from demo import clip_view
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'audio.wav'; sf.write(path, np.ones((100, 2))*.2, 100)
             row = record(rt60=.4); row.update(audio=str(path), video='video.mp4')
@@ -121,7 +121,7 @@ class Reverberation(unittest.TestCase):
                 streams = SimpleNamespace(video=[SimpleNamespace(duration=1, time_base=1)])
                 def __enter__(self): return self
                 def __exit__(self, *args): pass
-            with patch('av.open', return_value=Video()): rendered = reverb_view(row, score(row, {}))
+            with patch('av.open', return_value=Video()): rendered = clip_view(row, score(row, {}))
             self.assertEqual(rendered.count('<audio '), 1)
             self.assertEqual(rendered.count('<video '), 1)
             self.assertIn('video muted playsinline', rendered)

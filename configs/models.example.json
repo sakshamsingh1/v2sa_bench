@@ -3,5 +3,6 @@
   "separate": {"python": "/path/to/sam-audio/bin/python", "checkpoint": "facebook/sam-audio-large-tv", "precision": "fp16"},
   "soundscape": {"python": "/path/to/qwen/bin/python", "checkpoint": "Qwen/Qwen3-Omni-30B-A3B-Thinking", "tensor_parallel_size": 1},
   "temporal": {"python": "/path/to/desync/bin/python", "source_root": "/path/to/av-benchmark", "checkpoint": "/path/to/synchformer_state_dict.pth"},
-  "reverb": {"python": "/path/to/berp/bin/python", "source_root": "/path/to/BERP", "checkpoint": "/path/to/mfcc.ckpt"}
+  "reverb": {"python": "/path/to/berp/bin/python", "source_root": "/path/to/BERP", "checkpoint": "/path/to/mfcc.ckpt"},
+  "quality": {"python": "/path/to/audiobox/bin/python", "source_root": "/path/to/audiobox-aesthetics"}
 }

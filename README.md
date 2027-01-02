@@ -16,7 +16,7 @@
   <a href="https://huggingface.co/datasets/singhsaksham/v2sa_bench"><img src="https://img.shields.io/badge/Data-Hugging_Face-ffd21e" alt="Dataset"></a>
 </p>
 
-PoV semantic, temporal, stereo spatial, and acoustic evaluation with source-level diagnostics and a Gradio demo.
+PoV alignment and perceptual-quality evaluation with diagnostics and a Gradio demo.
 
 ## Installation
 
@@ -31,13 +31,15 @@ Temporal evaluation additionally needs [av-benchmark](https://github.com/hkcheng
 
 Acoustics additionally needs the BERP checkout and its `mfcc.ckpt` checkpoint. Set `reverb.source_root`, `reverb.checkpoint`, and the BERP Python environment (including `nnAudio`) in the model config.
 
+Perceptual quality needs AudioBox Aesthetics in its own environment; set `quality.python` and `quality.source_root` in the model config.
+
 ## Data
 
 ```bash
 hf download singhsaksham/v2sa_bench --repo-type dataset --local-dir data
 ```
 
-Data is grouped as `pov/{semantics,temporal,spatial,acoustics}/{media,metadata}`. Each dimension includes videos, native-channel GT WAVs, and task TSVs; temporal and spatial include source-mask ZIPs. See the [dataset card](https://huggingface.co/datasets/singhsaksham/v2sa_bench) for counts and fields.
+Data is grouped as `pov/{semantics,temporal,spatial,acoustics,perceptual_quality}/{media,metadata}`. Each dimension includes videos, native-channel GT WAVs, and task TSVs; temporal and spatial include source-mask ZIPs. See the [dataset card](https://huggingface.co/datasets/singhsaksham/v2sa_bench) for counts and fields.
 
 ## Evaluation
 
@@ -58,6 +60,8 @@ Depth–loudness uses `--metrics spatial_depth` on the fixed 92 clips in `data/p
 
 Reverberation uses `--data-root data/pov/acoustics --metrics acoustics_reverb`. It checks top-five semantics on the original audio and estimates RT60 with BERP: dry < 0.3 s, high > 0.5 s; the inclusive 0.3–0.5 s interval earns zero. BERP averages channels, resamples to 16 kHz, peak-normalizes, and takes the first 20 s. Reports include raw, semantic, joint, and conditional reverberation scores. GT joint reference: 95.51% (85/89).
 
+Production Quality uses `--data-root data/pov/perceptual_quality --metrics perceptual_quality` and only AudioBox Aesthetics. It scores the original audio, averaging channels and combining 10-second windows by duration. Evaluation uses sorted audio paths and batches of eight. Reports contain per-clip PQ and its mean, directly in PQ units; GT reference: 6.3029.
+
 ## Demo
 
 ```bash
@@ -65,7 +69,7 @@ python demo.py --data-root data/pov \
   --model-config configs/models.json --cache-dir outputs/demo
 ```
 
-Open `http://127.0.0.1:7860`. Dimensions have separate pages with subtask tabs. Defaults are cached on first use. Temporal shows muted original/masked videos, audio, top-five semantic predictions, and source scores. Replace the audio to evaluate another soundtrack for the annotated video; new temporal videos require masks through the evaluator. Spatial orders tabs as Moving, Static, Multi-source and keeps muted video, GT position lines, audio energy ridges, stereo waveforms, and shared playback controls in one card. Use source buttons to hear the mix or a separated source; detailed timelines and semantic predictions are collapsed. Ridge height follows relative RMS; scoring retains one-second moving windows and whole-clip static/multi-source estimates. Depth–loudness adds synchronized depth/original-audio RMS plots, transition outcomes, top-10 semantics, and original-audio playback. Seed and input changes use separate caches. Acoustics provides dry/high examples with synchronized original media, an RT60 threshold plot, and top-five semantics. Add `--dimension spatial` or `--dimension acoustics` to show one dimension.
+Open `http://127.0.0.1:7860`. Dimensions have separate pages with subtask tabs. Defaults are cached on first use. Temporal shows muted original/masked videos, audio, top-five semantic predictions, and source scores. Replace the audio to evaluate another soundtrack for the annotated video; new temporal videos require masks through the evaluator. Spatial orders tabs as Moving, Static, Multi-source and keeps muted video, GT position lines, audio energy ridges, stereo waveforms, and shared playback controls in one card. Use source buttons to hear the mix or a separated source; detailed timelines and semantic predictions are collapsed. Ridge height follows relative RMS; scoring retains one-second moving windows and whole-clip static/multi-source estimates. Depth–loudness adds synchronized depth/original-audio RMS plots, transition outcomes, top-10 semantics, and original-audio playback. Seed and input changes use separate caches. Acoustics provides dry/high examples with synchronized original media, an RT60 threshold plot, and top-five semantics. Perceptual Quality provides higher/lower PQ examples with synchronized original media and a clip-level score plot. Add `--dimension NAME` to show one dimension.
 
 ## Citation
 

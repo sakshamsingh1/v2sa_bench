@@ -10,7 +10,7 @@ from .metrics import METRICS, dimension
 def metric_root(root, metric):
     root = Path(root).resolve()
     group = dimension(metric)
-    if root.name in {'semantics', 'temporal', 'spatial', 'acoustics'}:
+    if root.name in {'semantics', 'temporal', 'spatial', 'acoustics', 'perceptual_quality'}:
         if root.name != group:
             raise ValueError(f'{metric} needs a {group} data root')
         return root
@@ -29,7 +29,7 @@ def read_records(data_root, metrics, pred_dir=None, sample=None):
     for metric in metrics:
         # Retain support for a single dimension's metadata directory.
         base = Path(data_root).resolve()
-        root = base if (base / 'metadata').is_dir() and base.name not in {'semantics', 'temporal', 'spatial', 'acoustics'} else metric_root(base, metric)
+        root = base if (base / 'metadata').is_dir() and base.name not in {'semantics', 'temporal', 'spatial', 'acoustics', 'perceptual_quality'} else metric_root(base, metric)
         audio_root = Path(pred_dir).resolve() if pred_dir else root / 'media/audios/gt'
         with (root / 'metadata' / f'{METRICS[metric]}.tsv').open(newline='') as handle:
             rows = list(csv.DictReader(handle, delimiter='\t', quoting=csv.QUOTE_NONE))
@@ -49,7 +49,7 @@ def read_records(data_root, metrics, pred_dir=None, sample=None):
                       'video': str(root / 'media/videos' / f'{vid}.mp4'), 'sources': []}
             if metric == 'soundscape':
                 record['scene'] = row['scene']
-            else:
+            elif metric != 'perceptual_quality':
                 labels = json.loads(row['sem_class'])
                 if (not isinstance(labels, list) or not labels or
                         not all(isinstance(label, str) and label for label in labels) or len(labels) != len(set(labels))):

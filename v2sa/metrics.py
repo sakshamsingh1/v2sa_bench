@@ -1,4 +1,4 @@
-"""Semantic, temporal, spatial, and acoustic scoring."""
+"""Alignment and perceptual-quality scoring."""
 import statistics
 import math
 
@@ -7,10 +7,13 @@ METRICS.update(temporal_sustained='sustained', temporal_transient='transient', t
 METRICS.update(spatial_static='single_static', spatial_moving='single_moving', spatial_multi='multi_source')
 METRICS['spatial_depth'] = 'depth_loudness'
 METRICS['acoustics_reverb'] = 'reverberation'
+METRICS['perceptual_quality'] = 'quality'
 THRESHOLDS = {'semantic_top_k': 5, 'depth_semantic_top_k': 10, 'soundscape_top_k': 3, 'temporal_seconds': .7, 'spatial_left_end': .45, 'spatial_center_end': .55, 'reverb_dry_seconds': .3, 'reverb_high_seconds': .5}
 
 
 def dimension(metric):
+    if metric == 'perceptual_quality':
+        return metric
     return metric.split('_', 1)[0] if metric.startswith(('temporal_', 'spatial_', 'acoustics_')) else 'semantics'
 
 
@@ -25,6 +28,12 @@ def score(record, equivalents):
     if metric not in METRICS:
         raise ValueError(f'Unknown metric: {metric}')
     result = {'vid': record['vid'], 'metric': metric, 'sources': []}
+    if metric == 'perceptual_quality':
+        value = record['pq']
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError('PQ must be a finite number.')
+        result['score'] = float(value)
+        return result
     if metric == 'soundscape':
         predictions = record['scene_predictions']
         if len(predictions) < 3 or len(set(predictions)) != len(predictions):
@@ -103,6 +112,9 @@ def summarize(results):
             pairs = [p for c in clips for p in c.get('pairs', [])]
             value = statistics.fmean(p['score'] for p in pairs) if pairs else statistics.fmean(row['score'] for row in clips)
             row = {'metric': metric, 'clips': len(clips), 'score': value, 'percent': value * 100}
+            if metric == 'perceptual_quality':
+                row.pop('percent')
+                row['unit'] = 'PQ'
             if metric == 'spatial_depth':
                 items = [c['sources'][0] for c in clips]
                 total = sum(s['transitions'] for s in items)

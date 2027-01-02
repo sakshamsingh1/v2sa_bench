@@ -46,20 +46,23 @@ def infer(records, output, config, seed):
     for record in records:
         key = hashlib.sha256((record['metric'] + '\0' + record['vid']).encode()).hexdigest()[:16]
         directory = output / key
-        directory.mkdir(exist_ok=True)
         audio, rate = sf.read(record['audio'], always_2d=True)
         if audio.shape[1] not in (1, 2) or not len(audio) or not np.isfinite(audio).all():
             raise ValueError(f'Empty/non-finite audio: {record["audio"]}')
         if record['metric'].startswith('spatial_') and record['metric'] != 'spatial_depth' and audio.shape[1] != 2:
             raise ValueError('Spatial evaluation requires exactly two audio channels.')
         record['audio_format'] = 'mono' if audio.shape[1] == 1 else f'{audio.shape[1]}ch'
+        record['provenance'] = {'model_config': config, 'seed': seed, 'observations': 'Fresh model inference'}
+        if record['metric'] == 'perceptual_quality':
+            record.pop('pq', None)
+            continue
+        directory.mkdir(exist_ok=True)
         mono_path = directory / 'mixture-mono.wav'
         if record['metric'] == 'spatial_multi':
             mono_path = Path(record['audio'])
         else:
             sf.write(mono_path, audio.mean(1), rate, subtype='FLOAT')
         paths[id(record)] = str(mono_path)
-        record['provenance'] = {'model_config': config, 'seed': seed, 'observations': 'Fresh model inference'}
         if record['metric'] == 'spatial_multi':
             record['provenance']['spatial_extraction'] = {'precision': 'fp32', 'channels': 'independent', 'seed': 'base seed + canonical source offset'}
         if record['metric'] == 'spatial_depth':
@@ -92,6 +95,10 @@ def infer(records, output, config, seed):
             sources.append(source)
     for source, prediction in zip(sources, run_model('semantic', items, config, output, seed)):
         source.update(prediction)
+    quality = [record for record in records if record['metric'] == 'perceptual_quality']
+    for record, prediction in zip(quality, run_model('quality', [{'audio': r['audio']} for r in quality], config, output, seed)):
+        record.update(prediction)
+        record['provenance']['quality_audio'] = {'input': 'original audio', 'preprocessing': 'AudioBox channel mean, 16 kHz, duration-weighted 10 s windows'}
     reverb = [record for record in records if record['metric'] == 'acoustics_reverb']
     for record, prediction in zip(reverb, run_model('reverb', [{'audio': r['audio']} for r in reverb], config, output, seed)):
         record['sources'][0].update(prediction)

@@ -7,17 +7,17 @@ from .metrics import METRICS, THRESHOLDS, dimension, score, summarize
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Evaluate PoV semantic, temporal, spatial, and acoustic alignment.')
+    parser = argparse.ArgumentParser(description='Evaluate PoV alignment and perceptual quality.')
     parser.add_argument('--data-root', type=Path, default=Path('data/pov/semantics'))
     parser.add_argument('--pred-dir', type=Path, help='WAV files named <vid>.wav; defaults to released GT audio.')
     parser.add_argument('--metrics', nargs='+', choices=['all', *METRICS], default=['all'])
-    parser.add_argument('--dimension', choices=['semantics', 'temporal', 'spatial', 'acoustics'], help='Defaults to the data-root dimension, or all available dimensions for a PoV root.')
+    parser.add_argument('--dimension', choices=['semantics', 'temporal', 'spatial', 'acoustics', 'perceptual_quality'], help='Defaults to the data-root dimension, or all available dimensions for a PoV root.')
     parser.add_argument('--sample', nargs='+', action='extend', help='Exact video IDs; repeat --sample=ID for IDs beginning with a dash.')
     parser.add_argument('--model-config', type=Path, required=True)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--output', type=Path, default=Path('outputs/evaluation'))
     args = parser.parse_args()
-    group = args.dimension or (args.data_root.name if args.data_root.name in {'semantics', 'temporal', 'spatial', 'acoustics'} else None)
+    group = args.dimension or (args.data_root.name if args.data_root.name in {'semantics', 'temporal', 'spatial', 'acoustics', 'perceptual_quality'} else None)
     metrics = [m for m in METRICS if group is None or dimension(m) == group] if 'all' in args.metrics else list(dict.fromkeys(args.metrics))
     if group is None and 'all' in args.metrics and not (args.data_root / 'metadata').is_dir():
         metrics = [m for m in metrics if (args.data_root / dimension(m) / 'metadata' / f'{METRICS[m]}.tsv').is_file()]
@@ -26,7 +26,7 @@ def main():
     records = read_records(args.data_root, metrics, args.pred_dir, args.sample)
     taxonomy = json.loads((Path(__file__).parent / 'assets/taxonomy.json').read_text())
     config = json.loads(args.model_config.read_text())
-    needed = {'soundscape'} if metrics == ['soundscape'] else {'semantic'}
+    needed = {'semantic'} if any(m not in {'soundscape', 'perceptual_quality'} for m in metrics) else set()
     if any(m in metrics for m in ('semantic_multi', 'spatial_multi')) or any(m.startswith('temporal_') for m in metrics):
         needed.add('separate')
     if any(m.startswith('temporal_') for m in metrics):
@@ -35,6 +35,8 @@ def main():
         needed.add('soundscape')
     if 'acoustics_reverb' in metrics:
         needed.add('reverb')
+    if 'perceptual_quality' in metrics:
+        needed.add('quality')
     config = {name: config[name] for name in needed if name in config}
     output = args.output.resolve()
     if output.exists() and any(output.iterdir()):
@@ -71,7 +73,8 @@ def main():
     summary = summarize(results)
     write_tsv(output / 'summary.tsv', summary)
     for row in summary:
-        print(f'{row["metric"]}: {row["percent"]:.3f}% ({row["clips"]} clips)')
+        value = f'{row["score"]:.6f} PQ' if row['metric'] == 'perceptual_quality' else f'{row["percent"]:.3f}%'
+        print(f'{row["metric"]}: {value} ({row["clips"]} clips)')
 
 
 if __name__ == '__main__':
